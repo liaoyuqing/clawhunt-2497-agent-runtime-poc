@@ -1,4 +1,4 @@
-"""重新生成 docs/checks 下的原始证据日志。
+"""重新生成 docs/checks 下的原始证据日志（含离线自检）。
 
 用法（仓库根目录）：
     set DATABASE_URL=postgresql+psycopg://postgres@<db-host>:5432/agent_runtime_poc
@@ -97,7 +97,13 @@ def main() -> int:
         demo_parts.append(_run(["-m", "agent_runtime.cli", "--demo", demo], env=env))
     (CHECKS / "cli-demo.log").write_text("\n".join(demo_parts), encoding="utf-8")
 
-    (CHECKS / "alembic-cli.log").write_text(_alembic(env), encoding="utf-8")
+    offline_env = dict(env)
+    offline_env.pop("DATABASE_URL", None)
+    (CHECKS / "selftest.log").write_text(
+        "# 离线自检：SQLite 内存库，不连数据库、不联网（任意装有 SQLAlchemy 的 Python 3.11+ 可跑）\n"
+        + _run(["scripts/selftest.py"], env=offline_env),
+        encoding="utf-8",
+    )
     print("evidence logs written:", ", ".join(sorted(p.name for p in CHECKS.glob("*.log"))))
     return 0
 

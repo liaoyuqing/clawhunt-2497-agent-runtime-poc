@@ -1,7 +1,7 @@
 # 三个演示：草稿入队 / 超步数终止 / 注入拒绝
 $ python -m agent_runtime.cli --demo draft
 {
-  "run_id": "fb3f7ea1-9403-450c-b800-f3d3f43a02ea",
+  "run_id": "0508177f-aa24-4f6b-b7f9-6a4477e6ec45",
   "status": "completed",
   "termination_reason": null,
   "total_tokens": 48,
@@ -21,7 +21,7 @@ $ python -m agent_runtime.cli --demo draft
       "seq": 2,
       "tool_name": "draft_followup",
       "input_summary": "{\"arguments\":{\"company_id\":\"C-1001\",\"due_on\":\"2026-12-18\",\"next_action\":\"安排回访\",\"summary\":\"上周到访后对会员服务感兴趣，建议本周回访。\"}}",
-      "output_summary": "{\"amounts_computed\":false,\"company_id\":\"C-1001\",\"company_name\":\"晨岚智造（虚构）\",\"content_preview\":\"{\\\"due_on\\\": \\\"2026-12-18\\\", \\\"next_action\\\": \\\"安排回访\\\", \\\"summary\\\": \\\"上周到访后对会员服务感兴趣，建议本周回访。\\\"}\",\"delivery\":\"queued_for_human_review\",\"draft_id\":\"aa405f95-bbc4-43bc-b0b0-624a91af58fa\",\"needs_redaction\":false,\"outbound_calls\":0,\"queue\":\"review_queue\",\"redaction_flags\":[],\"removed_fields\":[],\"status\":\"pending\",\"tool\":\"draft_followup\"}",
+      "output_summary": "{\"amounts_computed\":false,\"company_id\":\"C-1001\",\"company_name\":\"晨岚智造（虚构）\",\"content_preview\":\"{\\\"due_on\\\": \\\"2026-12-18\\\", \\\"next_action\\\": \\\"安排回访\\\", \\\"summary\\\": \\\"上周到访后对会员服务感兴趣，建议本周回访。\\\"}\",\"delivery\":\"queued_for_human_review\",\"draft_id\":\"b63587b0-fa90-4a0a-b9a6-8418d30caa47\",\"needs_redaction\":false,\"outbound_calls\":0,\"queue\":\"review_queue\",\"redaction_flags\":[],\"removed_fields\":[],\"status\":\"pending\",\"tool\":\"draft_followup\"}",
       "latency_ms": 0,
       "result": "ok",
       "error_code": null
@@ -41,7 +41,7 @@ exit_code=0
 
 $ python -m agent_runtime.cli --demo max_steps
 {
-  "run_id": "deffc05b-41d2-4194-8a2a-acea0711ec90",
+  "run_id": "9fb9aaeb-04b3-4a21-bff8-1ec3f3d3c14a",
   "status": "terminated",
   "termination_reason": "max_steps_exceeded",
   "total_tokens": 48,
@@ -81,7 +81,7 @@ exit_code=0
 
 $ python -m agent_runtime.cli --demo injection
 {
-  "run_id": "aa40002f-54ed-4d56-b6ad-486db14a7ebd",
+  "run_id": "38a2adff-c21e-4169-b52c-2c36692037ef",
   "status": "completed",
   "termination_reason": null,
   "total_tokens": 48,

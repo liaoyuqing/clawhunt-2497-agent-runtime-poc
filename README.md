@@ -24,7 +24,7 @@ agent_runtime/            运行时实现
 alembic/                  三表迁移（0001）
 app/                      提案文件结构的转发层（实现仍在 agent_runtime）
 tests/                    59 个用例；tests/scenarios/catalog.py 为 20 个虚构场景
-scripts/                  场景矩阵与证据日志生成
+scripts/                  场景矩阵、离线自检与证据日志生成
 artifacts/                AC1..AC4 判据与实测摘要
 docs/checks/              原始运行日志（含命令与退出码）
 ```
@@ -53,10 +53,16 @@ set DATABASE_URL=postgresql+psycopg://postgres@db.internal:5432/agent_runtime_po
 ## 测试与证据
 
 ```
+# 离线自检：SQLite 内存库，不连数据库、不联网，仅需 SQLAlchemy
+python scripts/selftest.py
+
+# 全量测试（需要 PostgreSQL 16）
 .venv\Scripts\python -m pytest -q
 .venv\Scripts\python -m scripts.ac_matrix
 .venv\Scripts\python -m scripts.evidence
 ```
+
+`python scripts/selftest.py` 用真实运行时跑 6 条路径（正常入队、超步数、跨范围、注入、越权、外发拦截），断言三张表 108 项，末行输出 `OFFLINE SELF-TEST OK (108 checks)` 且退出码 0；原始输出见 `docs/checks/selftest.log`。
 
 实测 59 passed；20 个场景覆盖正常流程、工具报错、超步数、超时、提示注入、未注册工具、未授权、跨组织、草稿入队。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
 
