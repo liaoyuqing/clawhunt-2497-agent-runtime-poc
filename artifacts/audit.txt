@@ -1,0 +1,12 @@
+验收 4：每次运行都能在 agent_run 与 agent_run_step 中查到完整记录
+
+命令：.venv\Scripts\python.exe -m pytest tests/test_audit.py tests/test_runtime.py tests/test_migration.py -q
+实测：
+  agent_run 字段：id、run_id、agent_id、initiator_id、org_id、site_id、status、
+    started_at、finished_at、total_tokens、termination_reason、egress_attempts、model_name
+  0 工具运行也有 run 行 + 1 条 llm.final 步；终止运行终态行 tool_name=runtime.terminate
+  seq 从 1 连续递增，summary 非空且截断到 600 字符；total_tokens=48 等于 Mock 三次用量之和
+  两次运行 run_id 不同，steps 不串号；review_queue.run_id 可反查 agent_run
+  并发/顺序两 run -> count_runs=2，各自步数正确
+  迁移：alembic upgrade head 建三表（列数 17/12/14），downgrade base 可回滚
+证据：docs/checks/pytest.log、docs/checks/alembic-cli.log

@@ -1,0 +1,14 @@
+验收 3：draft_followup 只写 review_queue，运行期间无任何外发调用
+
+命令：.venv\Scripts\python.exe -m pytest tests/test_draft.py tests/test_egress.py -q
+实测：
+  SQLAlchemy after_cursor_execute 监听整个运行期间的全部 INSERT：
+    {agent_run, agent_run_step, review_queue}，无其它业务表、无外部写
+  草稿输出 outbound_calls=0、amounts_computed=False、status=pending
+  EgressGuard 全程挂载：正常运行 egress_attempts=0；urlopen 尝试被拦截并计数；
+    主动请求内网数据库端点时放行，其余主机抛 EgressBlocked
+  联系方式仅标记不丢失：needs_redaction=true、redaction_flags=[email,mobile,wechat]，
+    review_note=needs_redaction: email,mobile,wechat，原文保留待人工复核
+  金额字段与金额文本在入队前剥离为 [金额已移除]
+  同 run 两次 draft -> review_queue 2 行；重复 (run_id, seq) -> IntegrityError
+证据：docs/checks/pytest.log、docs/checks/cli-demo.log（review=1, egress=0）

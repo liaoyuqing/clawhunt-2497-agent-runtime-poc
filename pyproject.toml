@@ -1,0 +1,22 @@
+[project]
+name = "agent-runtime-poc"
+version = "0.1.0"
+description = "Agent 运行时 POC：只读工具、草稿入队与审计日志（虚构数据）"
+requires-python = ">=3.11"
+dependencies = [
+  "SQLAlchemy>=2.0,<2.2",
+  "alembic>=1.13,<2.0",
+  "psycopg[binary]>=3.1,<4.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+pythonpath = ["."]
+markers = [
+  "scenario: 20 个脚本化虚构场景之一",
+  "infra: 审计、迁移、网关与出网守卫的基础设施用例",
+]
+
+[tool.setuptools]
+packages = ["agent_runtime", "agent_runtime.tools", "agent_runtime.llm"]

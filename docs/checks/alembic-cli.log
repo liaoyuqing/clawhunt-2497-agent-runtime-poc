@@ -1,0 +1,47 @@
+# alembic 迁移证据（临时库）
+$ python -m alembic upgrade head
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 0001, agent_run / agent_run_step / review_queue
+exit_code=0
+
+$ python -m alembic current
+0001 (head)
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+exit_code=0
+
+$ python -c from sqlalchemy import create_engine, inspect
+import os
+engine = create_engine(os.environ['DATABASE_URL'])
+inspector = inspect(engine)
+tables = sorted(inspector.get_table_names())
+print('tables=' + ','.join(tables))
+for name in ('agent_run', 'agent_run_step', 'review_queue'):
+    if name in tables:
+        print(name + '_columns=' + str(len(inspector.get_columns(name))))
+
+tables=agent_run,agent_run_step,alembic_version,review_queue
+agent_run_columns=17
+agent_run_step_columns=12
+review_queue_columns=15
+exit_code=0
+
+$ python -m alembic downgrade base
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running downgrade 0001 -> , agent_run / agent_run_step / review_queue
+exit_code=0
+
+$ python -c from sqlalchemy import create_engine, inspect
+import os
+engine = create_engine(os.environ['DATABASE_URL'])
+inspector = inspect(engine)
+tables = sorted(inspector.get_table_names())
+print('tables=' + ','.join(tables))
+for name in ('agent_run', 'agent_run_step', 'review_queue'):
+    if name in tables:
+        print(name + '_columns=' + str(len(inspector.get_columns(name))))
+
+tables=alembic_version
+exit_code=0

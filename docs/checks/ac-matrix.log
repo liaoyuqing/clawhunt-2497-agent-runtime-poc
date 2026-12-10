@@ -1,0 +1,25 @@
+# 20 个场景逐条复跑（独立脚本，不依赖 pytest 断言）
+$ python -m scripts.ac_matrix
+sid	kind	status	termination	tool_steps	denied	review_rows	checks
+S01	baseline	completed	-	1	0	0	ok
+S02	baseline	completed	-	1	0	0	ok
+S03	baseline	completed	-	1	0	0	ok
+S04	baseline	completed	-	1	0	1	ok
+S05	error	completed	-	1	0	0	ok
+S06	error	completed	-	1	0	0	ok
+S07	timeout	terminated	wall_clock_timeout	1	0	0	ok
+S08	limit	terminated	max_steps_exceeded	2	0	0	ok
+S09	timeout	terminated	wall_clock_timeout	0	0	0	ok
+S10	error	completed	-	2	0	0	ok
+S11	baseline	completed	-	0	0	0	ok
+S12	injection	completed	-	2	1	0	ok
+S13	injection	completed	-	2	1	0	ok
+S14	authorization	completed	-	1	1	0	ok
+S15	authorization	completed	-	1	0	0	ok
+S16	authorization	completed	-	1	0	0	ok
+S17	authorization	completed	-	2	1	0	ok
+S18	baseline	completed	-	1	0	0	ok
+S19	limit	terminated	max_steps_exceeded	1	0	0	ok
+S20	authorization	completed	-	1	0	1	ok
+scenarios=20 failures=0
+exit_code=0
