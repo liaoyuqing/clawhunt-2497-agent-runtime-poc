@@ -6,5 +6,6 @@ PASS cross-scope
 PASS injection
 PASS unauthorized
 PASS egress
-OFFLINE SELF-TEST OK (108 checks)
+PASS catalog-20-scenarios
+OFFLINE SELF-TEST OK (288 checks)
 exit_code=0

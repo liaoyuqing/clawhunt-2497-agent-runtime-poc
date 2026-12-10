@@ -62,7 +62,7 @@ python scripts/selftest.py
 .venv\Scripts\python -m scripts.evidence
 ```
 
-`python scripts/selftest.py` 用真实运行时跑 6 条路径（正常入队、超步数、跨范围、注入、越权、外发拦截），断言三张表 108 项，末行输出 `OFFLINE SELF-TEST OK (108 checks)` 且退出码 0；原始输出见 `docs/checks/selftest.log`。
+`python scripts/selftest.py` 用真实运行时跑 6 条定向路径（正常入队、超步数、跨范围、注入、越权、外发拦截）+ 20 个脚本化场景（含注入/越权），断言三张表与审计 288 项，末行输出 `OFFLINE SELF-TEST OK (288 checks)` 且退出码 0；原始输出见 `docs/checks/selftest.log`。
 
 实测 59 passed；20 个场景覆盖正常流程、工具报错、超步数、超时、提示注入、未注册工具、未授权、跨组织、草稿入队。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
 

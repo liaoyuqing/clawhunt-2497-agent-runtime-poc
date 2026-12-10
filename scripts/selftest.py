@@ -1,7 +1,8 @@
 # Offline self-test: no database server, no network, no DATABASE_URL required.
 #
-# Builds an in-memory SQLite database, runs 6 real runtime paths through the
-# actual AgentRuntime/MockLLM/tools/audit code, and asserts the rows written to
+# Builds an in-memory SQLite database, runs 6 directed runtime paths plus the
+# 20 scripted scenarios through the actual AgentRuntime/MockLLM/tools/audit code,
+# and asserts the rows written to
 # agent_run / agent_run_step / review_queue.
 #
 # Usage:  python scripts/selftest.py
@@ -22,6 +23,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from agent_runtime.clock import FakeClock
 from agent_runtime.egress import EgressBlocked, EgressGuard
 from agent_runtime.fixtures import ORG_A, SITE_A1
 from agent_runtime.harness import Harness
@@ -30,6 +32,7 @@ from agent_runtime.models import Base
 from agent_runtime.runtime import RunConfig
 from agent_runtime.tools.base import READ_ONLY, BaseTool, ToolContext, ToolOutcome, ToolSpec
 from agent_runtime.tools.registry import ToolRegistry, default_registry
+from tests.scenarios import SCENARIOS
 
 DRAFTER = principal(
     agent_id='agent-01',
@@ -288,6 +291,34 @@ def path_egress(harness: Harness) -> None:
     expect(harness.review.count() == 0, 'S6 no draft queued')
 
 
+def path_catalog(harness: Harness) -> None:
+    for scenario in SCENARIOS:
+        harness.reset()
+        clock = FakeClock() if scenario.use_fake_clock else None
+        result = harness.run(
+            principal=scenario.principal,
+            script=scenario.script,
+            task=scenario.title,
+            config=scenario.config,
+            clock=clock,
+            backend=scenario.backend,
+        )
+        sid = scenario.sid
+        expect(result.status == scenario.expected_status, sid + ' status')
+        expect(result.termination_reason == scenario.expected_termination, sid + ' termination reason')
+        expect(len(result.tool_steps) == scenario.expected_tool_steps, sid + ' tool steps')
+        expect(len(result.denied_steps) == scenario.expected_denied, sid + ' denied steps')
+        expect(harness.review.count() == scenario.expected_review_rows, sid + ' review rows')
+        expect(result.egress_attempts == 0, sid + ' zero egress')
+        run = harness.audit.get_run(result.run_id)
+        steps = harness.audit.list_steps(result.run_id)
+        expect(run is not None and run['status'] == result.status, sid + ' audit run')
+        expect(len(steps) == len(result.steps), sid + ' audit step count')
+        expect([s['seq'] for s in steps] == list(range(1, len(steps) + 1)), sid + ' audit seq')
+        for check in scenario.checks:
+            check(result, harness)
+
+
 PATHS = (
     ('healthy-flow', path_healthy_flow),
     ('max-steps', path_max_steps),
@@ -295,6 +326,7 @@ PATHS = (
     ('injection', path_injection),
     ('unauthorized', path_unauthorized),
     ('egress', path_egress),
+    ('catalog-20-scenarios', path_catalog),
 )
 
 

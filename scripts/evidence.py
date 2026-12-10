@@ -86,16 +86,22 @@ def main() -> int:
     (CHECKS / "pytest.log").write_text(
         "# 全量测试（20 个场景 + 边界 + 迁移）\n" + _run(["-m", "pytest", "-q"], env=env),
         encoding="utf-8",
+        newline="\n",
     )
     (CHECKS / "ac-matrix.log").write_text(
         "# 20 个场景逐条复跑（独立脚本，不依赖 pytest 断言）\n" + _run(["-m", "scripts.ac_matrix"], env=env),
         encoding="utf-8",
+        newline="\n",
+    )
+
+    (CHECKS / "alembic-cli.log").write_text(
+        _alembic(env), encoding="utf-8", newline="\n"
     )
 
     demo_parts = ["# 三个演示：草稿入队 / 超步数终止 / 注入拒绝"]
     for demo in ("draft", "max_steps", "injection"):
         demo_parts.append(_run(["-m", "agent_runtime.cli", "--demo", demo], env=env))
-    (CHECKS / "cli-demo.log").write_text("\n".join(demo_parts), encoding="utf-8")
+    (CHECKS / "cli-demo.log").write_text("\n".join(demo_parts), encoding="utf-8", newline="\n")
 
     offline_env = dict(env)
     offline_env.pop("DATABASE_URL", None)
@@ -103,6 +109,7 @@ def main() -> int:
         "# 离线自检：SQLite 内存库，不连数据库、不联网（任意装有 SQLAlchemy 的 Python 3.11+ 可跑）\n"
         + _run(["scripts/selftest.py"], env=offline_env),
         encoding="utf-8",
+        newline="\n",
     )
     print("evidence logs written:", ", ".join(sorted(p.name for p in CHECKS.glob("*.log"))))
     return 0
