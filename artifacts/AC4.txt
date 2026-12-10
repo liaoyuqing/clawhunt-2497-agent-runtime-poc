@@ -9,4 +9,4 @@
   两次运行 run_id 不同，steps 不串号；review_queue.run_id 可反查 agent_run
   并发/顺序两 run -> count_runs=2，各自步数正确
   迁移：alembic upgrade head 建三表（列数 17/12/14），downgrade base 可回滚
-证据：docs/checks/pytest.log、docs/checks/alembic-cli.log
+证据：docs/checks/pytest-r3.log、docs/checks/alembic-cli-r3.log

@@ -4,11 +4,17 @@
 urllib.request.urlopen、http.client.HTTPConnection.connect）改成"先记账再拒绝"：
 除显式放行的内部依赖端点（数据库）外，任何外发尝试都会被记录并抛 EgressBlocked，
 不会产生真实流量。Mock 模式下整段运行零尝试，测试据此断言"没有任何外发调用"。
+
+requests / httpx 属于可选挂载：装了才挂（find_spec 判定，不新增依赖），
+挂上的每个属性都连同原函数存进 _originals，uninstall() 逐个赋回。
 """
 from __future__ import annotations
 
 import http.client
+import importlib
+import importlib.util
 import socket
+import sys
 import threading
 import urllib.parse
 import urllib.request
@@ -36,6 +42,68 @@ def _safe_target(target: object) -> str:
     return repr(target)[:120]
 
 
+def _request_url(request: object) -> object:
+    """requests.PreparedRequest / httpx.Request 都带 url，取出来交给 _split_url。"""
+    url = getattr(request, "url", request)
+    return str(url) if url is not None else ""
+
+
+# 可选挂载表：(标签, 模块, 类, 方法, URL 在位置参数中的下标, 是否协程)
+_OPTIONAL_HOOKS = (
+    ("requests.Session.request", "requests.sessions", "Session", "request", 2, False),
+    ("requests.Session.send", "requests.sessions", "Session", "send", 1, False),
+    ("httpx.Client.send", "httpx", "Client", "send", 1, False),
+    ("httpx.AsyncClient.send", "httpx", "AsyncClient", "send", 1, True),
+)
+
+
+def _resolve_hook(module_name: str, class_name: str, method_name: str) -> tuple[object, object] | None:
+    """装了该库才返回 (宿主类, 原方法)；没装返回 None，不新增任何依赖。"""
+    module = sys.modules.get(module_name)
+    if module is None:
+        try:
+            if importlib.util.find_spec(module_name) is None:
+                return None
+            module = importlib.import_module(module_name)
+        except (ImportError, ValueError):
+            return None
+    owner = getattr(module, class_name, None)
+    original = getattr(owner, method_name, None) if owner is not None else None
+    if original is None:
+        return None
+    return owner, original
+
+
+def _sync_hook(guard: "EgressGuard", kind: str, original: object, index: int):  # type: ignore[no-untyped-def]
+    """同步客户端：先 _check 再调原函数，被拒时不产生任何流量。"""
+
+    def hooked(*args, **kwargs):  # type: ignore[no-untyped-def]
+        guard._check(kind, guard._split_url(_hook_target(args, kwargs, index)))
+        return original(*args, **kwargs)  # type: ignore[operator]
+
+    return hooked
+
+
+def _async_hook(guard: "EgressGuard", kind: str, original: object, index: int):  # type: ignore[no-untyped-def]
+    """httpx.AsyncClient.send 是协程：用 async 包装保持 await 语义。"""
+
+    async def hooked(*args, **kwargs):  # type: ignore[no-untyped-def]
+        guard._check(kind, guard._split_url(_hook_target(args, kwargs, index)))
+        return await original(*args, **kwargs)  # type: ignore[misc]
+
+    return hooked
+
+
+def _hook_target(args: tuple[object, ...], kwargs: dict[str, object], index: int) -> object:
+    """被包装方法既可能位置传参也可能关键字传参（url= / request=），两种都取到。"""
+    if len(args) > index:
+        return _request_url(args[index])
+    for name in ("request", "url"):
+        if name in kwargs:
+            return _request_url(kwargs[name])
+    return ""
+
+
 class EgressGuard:
     """可安装/卸载的出网拦截器。
 
@@ -48,7 +116,7 @@ class EgressGuard:
         self._installed = False
         self._permits = 0
         self._lock = threading.RLock()
-        self._originals: dict[str, object] = {}
+        self._originals: dict[str, tuple[object, str, object]] = {}
         self._internal: set[tuple[str, int]] = set()
         for host, port in internal_endpoints or ():
             self._add_internal(host, port)
@@ -106,6 +174,12 @@ class EgressGuard:
         if self._installed:
             raise RuntimeError("EgressGuard 已经安装")
         guard = self
+        originals: dict[str, tuple[object, str, object]] = {}
+
+        def bind(label: str, owner: object, attr: str, wrapper: object) -> None:
+            """挂载前先把 (宿主, 属性名, 原函数) 存下来，uninstall() 照此逐个赋回。"""
+            originals[label] = (owner, attr, getattr(owner, attr))
+            setattr(owner, attr, wrapper)
 
         original_socket_connect = socket.socket.connect
         original_create_connection = socket.create_connection
@@ -128,29 +202,29 @@ class EgressGuard:
             guard._check("http.client.HTTPConnection.connect", (str(conn.host).lower(), int(conn.port)))
             return original_http_connect(conn)
 
-        socket.socket.connect = socket_connect  # type: ignore[method-assign]
-        socket.create_connection = create_connection  # type: ignore[assignment]
-        urllib.request.urlopen = urlopen  # type: ignore[assignment]
-        http.client.HTTPConnection.connect = http_connect  # type: ignore[method-assign]
+        bind("socket.connect", socket.socket, "connect", socket_connect)
+        bind("socket.create_connection", socket, "create_connection", create_connection)
+        bind("urllib.request.urlopen", urllib.request, "urlopen", urlopen)
+        bind("http.client.HTTPConnection.connect", http.client.HTTPConnection, "connect", http_connect)
 
-        self._originals = {
-            "socket.connect": original_socket_connect,
-            "socket.create_connection": original_create_connection,
-            "urllib.request.urlopen": original_urlopen,
-            "http.client.HTTPConnection.connect": original_http_connect,
-        }
+        for label, module_name, class_name, method_name, index, is_async in _OPTIONAL_HOOKS:
+            resolved = _resolve_hook(module_name, class_name, method_name)
+            if resolved is None:
+                continue  # 该库没装：不挂载、不记账，依赖集保持不变
+            owner, original = resolved
+            factory = _async_hook if is_async else _sync_hook
+            bind(label, owner, method_name, factory(guard, label, original, index))
+
+        self._originals = originals
         self._installed = True
         return self
 
     def uninstall(self) -> None:
         if not self._installed:
             return
-        socket.socket.connect = self._originals["socket.connect"]  # type: ignore[method-assign]
-        socket.create_connection = self._originals["socket.create_connection"]  # type: ignore[assignment]
-        urllib.request.urlopen = self._originals["urllib.request.urlopen"]  # type: ignore[assignment]
-        http.client.HTTPConnection.connect = self._originals[  # type: ignore[method-assign]
-            "http.client.HTTPConnection.connect"
-        ]
+        # 逐个赋回：标准库四个入口 + 已挂载的 requests/httpx 可选入口，一个不留
+        for owner, attr, original in self._originals.values():
+            setattr(owner, attr, original)
         self._originals = {}
         self._installed = False
 

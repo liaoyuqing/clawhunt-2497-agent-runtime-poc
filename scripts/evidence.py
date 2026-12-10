@@ -5,6 +5,9 @@
     .venv\\Scripts\\python -m scripts.evidence
 
 每个日志都记录完整命令、真实输出与退出码，不做任何人工修饰。
+
+文件名带 ROUND 后缀（默认 r3），因此不会覆盖历史轮次的日志。
+可选挂载探针用 OPTIONAL_PROBE_PYTHON 指定的解释器跑；不指定则用当前解释器。
 """
 from __future__ import annotations
 
@@ -16,11 +19,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKS = ROOT / "docs" / "checks"
+ROUND = os.environ.get("EVIDENCE_ROUND", "r3").strip() or "r3"
 
 
-def _run(args: list[str], *, env: dict[str, str]) -> str:
+def _run(args: list[str], *, env: dict[str, str], python: str | None = None) -> str:
     completed = subprocess.run(
-        [sys.executable, *args],
+        [python or sys.executable, *args],
         cwd=ROOT,
         env=env,
         capture_output=True,
@@ -29,7 +33,12 @@ def _run(args: list[str], *, env: dict[str, str]) -> str:
         errors="replace",
     )
     body = (completed.stdout or "") + (completed.stderr or "")
-    return f"$ python {' '.join(args)}\n{body.rstrip()}\nexit_code={completed.returncode}\n"
+    interpreter = "python" if python is None else Path(python).name
+    return f"$ {interpreter} {' '.join(args)}\n{body.rstrip()}\nexit_code={completed.returncode}\n"
+
+
+def _log(name: str, header: str, body: str) -> None:
+    (CHECKS / f"{name}-{ROUND}.log").write_text(f"{header}\n{body}", encoding="utf-8", newline="\n")
 
 
 def _base_env() -> dict[str, str]:
@@ -69,7 +78,6 @@ def _alembic(env: dict[str, str]) -> str:
         "        print(name + '_columns=' + str(len(inspector.get_columns(name))))\n"
     )
     parts = [
-        "# alembic 迁移证据（临时库）",
         _run(["-m", "alembic", "upgrade", "head"], env=scratch_env),
         _run(["-m", "alembic", "current"], env=scratch_env),
         _run(["-c", inspect_code], env=scratch_env),
@@ -83,34 +91,32 @@ def main() -> int:
     CHECKS.mkdir(parents=True, exist_ok=True)
     env = _base_env()
 
-    (CHECKS / "pytest.log").write_text(
-        "# 全量测试（20 个场景 + 边界 + 迁移）\n" + _run(["-m", "pytest", "-q"], env=env),
-        encoding="utf-8",
-        newline="\n",
-    )
-    (CHECKS / "ac-matrix.log").write_text(
-        "# 20 个场景逐条复跑（独立脚本，不依赖 pytest 断言）\n" + _run(["-m", "scripts.ac_matrix"], env=env),
-        encoding="utf-8",
-        newline="\n",
-    )
+    _log("pytest", "# 全量测试（20 个场景 + 边界 + 迁移 + 出网守卫还原/并发记账）", _run(["-m", "pytest", "-q"], env=env))
+    _log("ac-matrix", "# 20 个场景逐条复跑（独立脚本，不依赖 pytest 断言）", _run(["-m", "scripts.ac_matrix"], env=env))
+    _log("alembic-cli", "# alembic 迁移证据（临时库）", _alembic(env))
 
-    (CHECKS / "alembic-cli.log").write_text(
-        _alembic(env), encoding="utf-8", newline="\n"
-    )
-
-    demo_parts = ["# 三个演示：草稿入队 / 超步数终止 / 注入拒绝"]
+    demo_parts: list[str] = []
     for demo in ("draft", "max_steps", "injection"):
         demo_parts.append(_run(["-m", "agent_runtime.cli", "--demo", demo], env=env))
-    (CHECKS / "cli-demo.log").write_text("\n".join(demo_parts), encoding="utf-8", newline="\n")
+    _log("cli-demo", "# 三个演示：草稿入队 / 超步数终止 / 注入拒绝", "\n".join(demo_parts))
 
     offline_env = dict(env)
     offline_env.pop("DATABASE_URL", None)
-    (CHECKS / "selftest.log").write_text(
-        "# 离线自检：SQLite 内存库，不连数据库、不联网（任意装有 SQLAlchemy 的 Python 3.11+ 可跑）\n"
-        + _run(["scripts/selftest.py"], env=offline_env),
-        encoding="utf-8",
-        newline="\n",
+    _log(
+        "selftest",
+        "# 离线自检：SQLite 内存库，不连数据库、不联网（任意装有 SQLAlchemy 的 Python 3.11+ 可跑）",
+        _run(["scripts/selftest.py"], env=offline_env),
     )
+
+    probe_python = os.environ.get("OPTIONAL_PROBE_PYTHON", "").strip()
+    if probe_python:
+        probe_env = dict(offline_env)
+        probe_env["PYTHONPATH"] = str(ROOT)
+        _log(
+            "egress-optional",
+            "# 可选挂载真机取证：在装有 requests/httpx 的解释器上验证拦截与还原（POC 依赖集不含这两个库）",
+            _run(["scripts/egress_optional_probe.py"], env=probe_env, python=probe_python),
+        )
     print("evidence logs written:", ", ".join(sorted(p.name for p in CHECKS.glob("*.log"))))
     return 0
 

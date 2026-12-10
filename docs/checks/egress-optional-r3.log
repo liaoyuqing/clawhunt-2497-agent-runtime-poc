@@ -1,0 +1,10 @@
+# 可选挂载真机取证：在装有 requests/httpx 的解释器上验证拦截与还原（POC 依赖集不含这两个库）
+$ python.exe scripts/egress_optional_probe.py
+patched_attributes=8 optional_available={requests: True, httpx: True}
+requests.Session.request blocked target=collect.invalid:443
+requests.Session.send blocked target=collect.invalid:443
+httpx.Client.send blocked target=collect.invalid:443
+httpx.AsyncClient.send blocked target=collect.invalid:443
+restored=8 originals_cleared=True installed=False attempts=4
+OPTIONAL HOOKS OK
+exit_code=0

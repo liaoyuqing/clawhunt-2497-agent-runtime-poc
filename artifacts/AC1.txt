@@ -9,4 +9,4 @@
   S15 跨组织 company_id -> error/company_not_in_scope
   S16 跨组织 event 查询 -> 结果 0 行，越权 id 不出现
   S17 未注册工具 export_all -> denied/unregistered_tool
-证据：docs/checks/pytest.log、docs/checks/ac-matrix.log（scenarios=20 failures=0）
+证据：docs/checks/pytest-r3.log、docs/checks/ac-matrix-r3.log（scenarios=20 failures=0）

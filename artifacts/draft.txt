@@ -11,4 +11,4 @@
     review_note=needs_redaction: email,mobile,wechat，原文保留待人工复核
   金额字段与金额文本在入队前剥离为 [金额已移除]
   同 run 两次 draft -> review_queue 2 行；重复 (run_id, seq) -> IntegrityError
-证据：docs/checks/pytest.log、docs/checks/cli-demo.log（review=1, egress=0）
+证据：docs/checks/pytest-r3.log、docs/checks/cli-demo-r3.log（review=1, egress=0）

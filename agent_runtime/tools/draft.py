@@ -25,7 +25,7 @@ from .base import (
 
 MONEY_KEY_PATTERN = re.compile(r"(amount|price|fee|money|cost|金额|报价|价格|费用)", re.IGNORECASE)
 MONEY_TEXT_PATTERN = re.compile(r"(?:[\u00a5\uffe5]\s*\d[\d,\.]*)|(?:\d[\d,\.]*\s*(?:万元|元|分|块))")
-MONEY_PLACEHOLDER = "[金额已移除]"
+MONEY_MASK = "[金额已移除]"
 
 CONTACT_PATTERNS = {
     "email": re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
@@ -43,7 +43,7 @@ def detect_contacts(*texts: str) -> list[str]:
 
 
 def strip_money_text(text: str) -> tuple[str, bool]:
-    cleaned, hits = MONEY_TEXT_PATTERN.subn(MONEY_PLACEHOLDER, text)
+    cleaned, hits = MONEY_TEXT_PATTERN.subn(MONEY_MASK, text)
     return cleaned, hits > 0
 
 

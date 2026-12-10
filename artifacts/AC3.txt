@@ -11,4 +11,9 @@
     review_note=needs_redaction: email,mobile,wechat，原文保留待人工复核
   金额字段与金额文本在入队前剥离为 [金额已移除]
   同 run 两次 draft -> review_queue 2 行；重复 (run_id, seq) -> IntegrityError
-证据：docs/checks/pytest.log、docs/checks/cli-demo.log（review=1, egress=0）
+  uninstall() 还原：install 后 4 个标准库属性均被替换，uninstall 后逐个 is 回原函数、
+    _originals 清空、再调 socket.create_connection 抛 OSError 而非 EgressBlocked
+  并发记账：8 线程 x 25 次外发尝试 -> blocked=200、guard.count=200、target 去重后仍 200
+  可选挂载：装了 requests/httpx 时 Session.request/Session.send/Client.send/AsyncClient.send
+    一并拦截并还原（docs/checks/egress-optional-r3.log）；未装则 pytest.skip 写明未覆盖
+证据：docs/checks/pytest-r3.log、docs/checks/cli-demo-r3.log（review=1, egress=0）
