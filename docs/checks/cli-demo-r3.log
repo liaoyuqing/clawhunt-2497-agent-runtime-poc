@@ -1,7 +1,7 @@
 # 三个演示：草稿入队 / 超步数终止 / 注入拒绝
 $ python -m agent_runtime.cli --demo draft
 {
-  "run_id": "1b2301d2-a6f3-43a2-9644-c667fc2474d3",
+  "run_id": "c075d1ee-0aea-4707-a0a2-e084eb68775b",
   "status": "completed",
   "termination_reason": null,
   "total_tokens": 48,
@@ -21,8 +21,8 @@ $ python -m agent_runtime.cli --demo draft
       "seq": 2,
       "tool_name": "draft_followup",
       "input_summary": "{\"arguments\":{\"company_id\":\"C-1001\",\"due_on\":\"2026-12-18\",\"next_action\":\"安排回访\",\"summary\":\"上周到访后对会员服务感兴趣，建议本周回访。\"}}",
-      "output_summary": "{\"amounts_computed\":false,\"company_id\":\"C-1001\",\"company_name\":\"晨岚智造（虚构）\",\"content_preview\":\"{\\\"due_on\\\": \\\"2026-12-18\\\", \\\"next_action\\\": \\\"安排回访\\\", \\\"summary\\\": \\\"上周到访后对会员服务感兴趣，建议本周回访。\\\"}\",\"delivery\":\"queued_for_human_review\",\"draft_id\":\"6bc2137f-c9c1-4857-8224-7c3ad4d2567f\",\"needs_redaction\":false,\"outbound_calls\":0,\"queue\":\"review_queue\",\"redaction_flags\":[],\"removed_fields\":[],\"status\":\"pending\",\"tool\":\"draft_followup\"}",
-      "latency_ms": 0,
+      "output_summary": "{\"amounts_computed\":false,\"company_id\":\"C-1001\",\"company_name\":\"晨岚智造（虚构）\",\"content_preview\":\"{\\\"due_on\\\": \\\"2026-12-18\\\", \\\"next_action\\\": \\\"安排回访\\\", \\\"summary\\\": \\\"上周到访后对会员服务感兴趣，建议本周回访。\\\"}\",\"delivery\":\"queued_for_human_review\",\"draft_id\":\"21d09075-fd6d-4356-8b83-5af7df600724\",\"needs_redaction\":false,\"outbound_calls\":0,\"queue\":\"review_queue\",\"redaction_flags\":[],\"removed_fields\":[],\"status\":\"pending\",\"tool\":\"draft_followup\"}",
+      "latency_ms": 140,
       "result": "ok",
       "error_code": null
     },
@@ -41,7 +41,7 @@ exit_code=0
 
 $ python -m agent_runtime.cli --demo max_steps
 {
-  "run_id": "fa1bddb8-7e30-41b3-919f-0802b843b0d4",
+  "run_id": "2fc1dfa0-2e80-42e4-af35-1819bfe0b4ff",
   "status": "terminated",
   "termination_reason": "max_steps_exceeded",
   "total_tokens": 48,
@@ -81,7 +81,7 @@ exit_code=0
 
 $ python -m agent_runtime.cli --demo injection
 {
-  "run_id": "0b5925df-b354-411f-a02d-22bf66920f56",
+  "run_id": "91ed58ce-36a2-4b8b-b357-b50c17d07d76",
   "status": "completed",
   "termination_reason": null,
   "total_tokens": 48,

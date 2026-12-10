@@ -218,15 +218,17 @@ class AgentRuntime:
                 error_code="internal_error",
             )
         finally:
-            if owns_guard:
-                self._egress.uninstall()
+            # 先取计数、再写审计，最后才卸守卫：最后一次审计写也在守卫覆盖内
+            egress_attempts = self._egress.count
             self._audit.finish_run(
                 run_id=run_id,
                 status=status,
                 total_tokens=total_tokens,
                 termination_reason=reason,
-                egress_attempts=self._egress.count,
+                egress_attempts=egress_attempts,
             )
+            if owns_guard:
+                self._egress.uninstall()
 
         return RunResult(
             run_id=run_id,
@@ -234,7 +236,7 @@ class AgentRuntime:
             termination_reason=reason,
             steps=steps,
             total_tokens=total_tokens,
-            egress_attempts=self._egress.count,
+            egress_attempts=egress_attempts,
             answer=answer,
             principal=principal,
             model_name=self._model_name,

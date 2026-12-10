@@ -236,3 +236,32 @@ def test_concurrent_attempts_are_counted_exactly() -> None:
     assert blocked_total == total
     assert guard.count == total  # 记账条数 == 实际尝试数
     assert len({attempt.target for attempt in guard.attempts}) == total  # 无重复记账
+
+def test_audit_finish_run_writes_before_guard_uninstall(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """守卫必须在 finish_run 之后才卸载：最后一次审计写也在守卫覆盖内。"""
+    from agent_runtime.audit import AuditStore
+
+    order: list[str] = []
+    original_finish = AuditStore.finish_run
+    original_uninstall = EgressGuard.uninstall
+
+    def finish_run(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        order.append("finish_run")
+        return original_finish(self, *args, **kwargs)
+
+    def uninstall(self):  # type: ignore[no-untyped-def]
+        order.append("uninstall")
+        return original_uninstall(self)
+
+    monkeypatch.setattr(AuditStore, "finish_run", finish_run)
+    monkeypatch.setattr(EgressGuard, "uninstall", uninstall)
+
+    result = harness.run(
+        principal=DRAFTER,
+        script=(tool("search_companies", {"query": "智造"}), final()),
+    )
+
+    assert result.status == "completed"
+    assert order[-2:] == ["finish_run", "uninstall"]
