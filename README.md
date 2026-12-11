@@ -23,13 +23,26 @@ agent_runtime/            运行时实现
   models.py               agent_run / agent_run_step / review_queue
 alembic/                  三表迁移（0001）
 app/                      提案文件结构的转发层（实现仍在 agent_runtime）
-tests/                    67 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
+tests/                    74 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
 scripts/                  场景矩阵、离线自检、零外发静态门禁（no_egress_audit.py）与证据日志生成
 artifacts/                AC1..AC4 判据与实测摘要
 docs/checks/              原始运行日志（含命令与退出码）
+docker-compose.yml        一键起 PostgreSQL 16 测试库（trust 认证、无凭据）
+Dockerfile                测试镜像（python:3.11-slim + requirements.txt）
 ```
 
 ## 准备
+
+一键起库并跑全量测试（推荐）：
+
+```
+docker compose up -d --wait postgres
+docker compose run --rm app
+```
+
+`app` 服务在 compose 网络内用服务名 `postgres` 访问数据库；宿主机 5432 被占用时先 `set POSTGRES_PORT=55432` 再执行同样两条命令。
+
+也可以用本机已有的 PostgreSQL 16：
 
 ```
 python -m venv .venv
@@ -64,7 +77,7 @@ python scripts/selftest.py
 
 `python scripts/selftest.py` 用真实运行时跑 6 条定向路径（正常入队、超步数、跨范围、注入、越权、外发拦截）+ 零外发静态审计 + 20 个脚本化场景（含注入/越权），断言三张表与审计 290 项，末行输出 `OFFLINE SELF-TEST OK (290 checks)` 且退出码 0；原始输出见 `docs/checks/selftest.log`。
 
-实测 67 passed / 2 skipped；20 个场景覆盖正常流程、工具报错、超步数、超时、提示注入、未注册工具、未授权、跨组织、草稿入队。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
+实测：宿主 Python 3.11 `pytest -q` → 74 passed；容器内（镜像未装 requests/httpx）→ 72 passed, 2 skipped。20 个场景覆盖正常流程、工具报错、超步数、超时、提示注入、未注册工具、未授权、跨组织、草稿入队；场景由 `tests/test_scenarios.py` 参数化执行，`scripts/selftest.py` 只是零依赖辅助自检，不能替代 pytest。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
 
 ## 命名对照（与投标文件一致）
 

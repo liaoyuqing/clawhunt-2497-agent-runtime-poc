@@ -1,0 +1,8 @@
+.git/
+.venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+docs/
+*.tar.gz
+_mig_demo.db

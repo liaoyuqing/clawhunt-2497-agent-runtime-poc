@@ -37,6 +37,20 @@ def _run(args: list[str], *, env: dict[str, str], python: str | None = None) -> 
     return f"$ {interpreter} {' '.join(args)}\n{body.rstrip()}\nexit_code={completed.returncode}\n"
 
 
+def _run_cmd(args: list[str], *, env: dict[str, str]) -> str:
+    """跑任意可执行文件（不套 python 前缀），记录命令、原始输出与退出码。"""
+    completed = subprocess.run(
+        args,
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    body = (completed.stdout or "") + (completed.stderr or "")
+    return f"$ {' '.join(args)}\n{body.rstrip()}\nexit_code={completed.returncode}\n"
+
 def _log(name: str, header: str, body: str) -> None:
     (CHECKS / f"{name}-{ROUND}.log").write_text(f"{header}\n{body}", encoding="utf-8", newline="\n")
 
@@ -87,6 +101,20 @@ def _alembic(env: dict[str, str]) -> str:
     return "\n".join(parts)
 
 
+def _compose(env: dict[str, str]) -> str:
+    """一键复现：docker compose 起 PostgreSQL 16，再在 compose 网络内跑全量测试。
+
+    需要本机装有 Docker；宿主机端口可用 POSTGRES_PORT 覆盖。
+    """
+    compose_env = dict(env)
+    compose_env.setdefault("POSTGRES_PORT", "5432")
+    parts = [
+        _run_cmd(["docker", "compose", "up", "-d", "--wait", "postgres"], env=compose_env),
+        _run_cmd(["docker", "compose", "run", "--rm", "app"], env=compose_env),
+    ]
+    return "\n".join(parts)
+
+
 def main() -> int:
     CHECKS.mkdir(parents=True, exist_ok=True)
     env = _base_env()
@@ -114,6 +142,12 @@ def main() -> int:
         _run(["scripts/no_egress_audit.py"], env=offline_env),
     )
 
+    if os.environ.get("COMPOSE_EVIDENCE", "").strip() == "1":
+        _log(
+            "docker-compose",
+            "# 一键复现：docker compose up -d --wait postgres + docker compose run --rm app",
+            _compose(env),
+        )
     probe_python = os.environ.get("OPTIONAL_PROBE_PYTHON", "").strip()
     if probe_python:
         probe_env = dict(offline_env)

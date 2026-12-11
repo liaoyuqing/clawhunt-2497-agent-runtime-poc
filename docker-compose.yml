@@ -1,0 +1,33 @@
+# 一键起 PostgreSQL 16 测试库（trust 认证，无任何凭据）
+# 复跑全量测试：docker compose up -d --wait postgres && docker compose run --rm app
+# app 服务在 compose 网络内用服务名 postgres 访问数据库，正文与本文件都不含真实地址。
+services:
+  postgres:
+    image: postgres:16
+    container_name: agent-runtime-pg16
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: agent_runtime_test
+      POSTGRES_USER: postgres
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d agent_runtime_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - agent_runtime_pgdata:/var/lib/postgresql/data
+
+  app:
+    build: .
+    container_name: agent-runtime-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres@postgres:5432/agent_runtime_test
+    command: ["python", "-m", "pytest", "-q"]
+
+volumes:
+  agent_runtime_pgdata:

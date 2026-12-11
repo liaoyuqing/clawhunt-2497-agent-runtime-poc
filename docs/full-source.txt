@@ -2664,7 +2664,7 @@ if __name__ == "__main__":
     sys.exit(main())
 
 ==============================================================================
-FILE: scripts/evidence.py  (131 lines)
+FILE: scripts/evidence.py  (165 lines)
 ==============================================================================
 """重新生成 docs/checks 下的原始证据日志（含离线自检）。
 
@@ -2704,6 +2704,20 @@ def _run(args: list[str], *, env: dict[str, str], python: str | None = None) -> 
     interpreter = "python" if python is None else Path(python).name
     return f"$ {interpreter} {' '.join(args)}\n{body.rstrip()}\nexit_code={completed.returncode}\n"
 
+
+def _run_cmd(args: list[str], *, env: dict[str, str]) -> str:
+    """跑任意可执行文件（不套 python 前缀），记录命令、原始输出与退出码。"""
+    completed = subprocess.run(
+        args,
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    body = (completed.stdout or "") + (completed.stderr or "")
+    return f"$ {' '.join(args)}\n{body.rstrip()}\nexit_code={completed.returncode}\n"
 
 def _log(name: str, header: str, body: str) -> None:
     (CHECKS / f"{name}-{ROUND}.log").write_text(f"{header}\n{body}", encoding="utf-8", newline="\n")
@@ -2755,6 +2769,20 @@ def _alembic(env: dict[str, str]) -> str:
     return "\n".join(parts)
 
 
+def _compose(env: dict[str, str]) -> str:
+    """一键复现：docker compose 起 PostgreSQL 16，再在 compose 网络内跑全量测试。
+
+    需要本机装有 Docker；宿主机端口可用 POSTGRES_PORT 覆盖。
+    """
+    compose_env = dict(env)
+    compose_env.setdefault("POSTGRES_PORT", "5432")
+    parts = [
+        _run_cmd(["docker", "compose", "up", "-d", "--wait", "postgres"], env=compose_env),
+        _run_cmd(["docker", "compose", "run", "--rm", "app"], env=compose_env),
+    ]
+    return "\n".join(parts)
+
+
 def main() -> int:
     CHECKS.mkdir(parents=True, exist_ok=True)
     env = _base_env()
@@ -2782,6 +2810,12 @@ def main() -> int:
         _run(["scripts/no_egress_audit.py"], env=offline_env),
     )
 
+    if os.environ.get("COMPOSE_EVIDENCE", "").strip() == "1":
+        _log(
+            "docker-compose",
+            "# 一键复现：docker compose up -d --wait postgres + docker compose run --rm app",
+            _compose(env),
+        )
     probe_python = os.environ.get("OPTIONAL_PROBE_PYTHON", "").strip()
     if probe_python:
         probe_env = dict(offline_env)
@@ -4084,6 +4118,35 @@ def test_denied_call_is_audited_and_queue_untouched(harness: Harness) -> None:
     assert harness.review.count() == 0
 
 ==============================================================================
+FILE: tests/test_docker_compose.py  (25 lines)
+==============================================================================
+"""可复现性：仓库自带 docker-compose.yml，一键起 PostgreSQL 16 测试库。
+
+用例只做静态检查：compose 文件存在、能被 YAML 解析、且不含任何凭据。
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPOSE = ROOT / "docker-compose.yml"
+
+
+def test_compose_file_exists_and_parses() -> None:
+    assert COMPOSE.is_file()
+    text = COMPOSE.read_text(encoding="utf-8")
+    assert "postgres:16" in text
+    assert "pg_isready" in text
+    assert "POSTGRES_HOST_AUTH_METHOD: trust" in text
+
+
+def test_compose_file_contains_no_credentials() -> None:
+    text = COMPOSE.read_text(encoding="utf-8")
+    lowered = text.lower()
+    for forbidden in ("password", "secret", "passwd", "token", "api_key"):
+        assert forbidden not in lowered, forbidden
+
+==============================================================================
 FILE: tests/test_draft.py  (127 lines)
 ==============================================================================
 """AC3：draft_followup 只写 review_queue，不发送、不算钱，并标记疑似联系方式。"""
@@ -5088,7 +5151,7 @@ def test_summary_is_truncated_to_limit() -> None:
     assert text.endswith("(truncated)")
 
 ==============================================================================
-FILE: README.md  (114 lines)
+FILE: README.md  (127 lines)
 ==============================================================================
 # Agent 运行时 POC（只读工具、草稿入队与审计日志）
 
@@ -5115,13 +5178,26 @@ agent_runtime/            运行时实现
   models.py               agent_run / agent_run_step / review_queue
 alembic/                  三表迁移（0001）
 app/                      提案文件结构的转发层（实现仍在 agent_runtime）
-tests/                    67 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
+tests/                    74 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
 scripts/                  场景矩阵、离线自检、零外发静态门禁（no_egress_audit.py）与证据日志生成
 artifacts/                AC1..AC4 判据与实测摘要
 docs/checks/              原始运行日志（含命令与退出码）
+docker-compose.yml        一键起 PostgreSQL 16 测试库（trust 认证、无凭据）
+Dockerfile                测试镜像（python:3.11-slim + requirements.txt）
 ```
 
 ## 准备
+
+一键起库并跑全量测试（推荐）：
+
+```
+docker compose up -d --wait postgres
+docker compose run --rm app
+```
+
+`app` 服务在 compose 网络内用服务名 `postgres` 访问数据库；宿主机 5432 被占用时先 `set POSTGRES_PORT=55432` 再执行同样两条命令。
+
+也可以用本机已有的 PostgreSQL 16：
 
 ```
 python -m venv .venv
@@ -5156,7 +5232,7 @@ python scripts/selftest.py
 
 `python scripts/selftest.py` 用真实运行时跑 6 条定向路径（正常入队、超步数、跨范围、注入、越权、外发拦截）+ 零外发静态审计 + 20 个脚本化场景（含注入/越权），断言三张表与审计 290 项，末行输出 `OFFLINE SELF-TEST OK (290 checks)` 且退出码 0；原始输出见 `docs/checks/selftest.log`。
 
-实测 67 passed / 2 skipped；20 个场景覆盖正常流程、工具报错、超步数、超时、提示注入、未注册工具、未授权、跨组织、草稿入队。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
+实测：宿主 Python 3.11 `pytest -q` → 74 passed；容器内（镜像未装 requests/httpx）→ 72 passed, 2 skipped。20 个场景覆盖正常流程、工具报错、超步数、超时、提示注入、未注册工具、未授权、跨组织、草稿入队；场景由 `tests/test_scenarios.py` 参数化执行，`scripts/selftest.py` 只是零依赖辅助自检，不能替代 pytest。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
 
 ## 命名对照（与投标文件一致）
 
@@ -5410,5 +5486,52 @@ else:
     run_migrations_online()
 
 ==============================================================================
-TOTAL FILES: 51   TOTAL LINES: 5202
+FILE: docker-compose.yml  (33 lines)
+==============================================================================
+# 一键起 PostgreSQL 16 测试库（trust 认证，无任何凭据）
+# 复跑全量测试：docker compose up -d --wait postgres && docker compose run --rm app
+# app 服务在 compose 网络内用服务名 postgres 访问数据库，正文与本文件都不含真实地址。
+services:
+  postgres:
+    image: postgres:16
+    container_name: agent-runtime-pg16
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: agent_runtime_test
+      POSTGRES_USER: postgres
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d agent_runtime_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - agent_runtime_pgdata:/var/lib/postgresql/data
+
+  app:
+    build: .
+    container_name: agent-runtime-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres@postgres:5432/agent_runtime_test
+    command: ["python", "-m", "pytest", "-q"]
+
+volumes:
+  agent_runtime_pgdata:
+
+==============================================================================
+FILE: Dockerfile  (6 lines)
+==============================================================================
+FROM python:3.11-slim
+WORKDIR /app
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+CMD ["python", "-m", "pytest", "-q"]
+
+==============================================================================
+TOTAL FILES: 54   TOTAL LINES: 5313
 ==============================================================================
