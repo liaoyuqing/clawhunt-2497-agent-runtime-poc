@@ -5307,7 +5307,7 @@ python scripts/no_egress_audit.py
 
 输出 `NO-EGRESS AUDIT OK (scanned N modules, 0 violations)`、退出码 0。
 
-实测：宿主 Python 3.11 + PostgreSQL 16 `pytest -q` → 74 passed, 2 skipped（缺 requests/httpx 的可选挂载用例）；容器内 72 passed, 2 skipped。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
+实测：宿主 Python 3.11 + PostgreSQL 16 `pytest -q` → 72 passed, 2 skipped（共 74 条，2 条跳过为缺 requests/httpx 的可选挂载用例）；容器内同为 72 passed, 2 skipped。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
 
 ## 命名对照（与投标文件一致）
 
