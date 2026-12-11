@@ -5048,7 +5048,7 @@ Python 3.11+ 实现的最小 Agent 运行时：模型只能在四个受控工具
 - `draft_followup`：唯一写工具，只向 `review_queue` 插入 `status=pending` 行；不发送消息、不计算金额，金额字段与金额文本剥离为 `[金额已移除]`，疑似联系方式原样保留并标记 `needs_redaction`。
 - 运行预算：`max_steps`（默认 6）与墙钟超时（默认 30s），任一触发即 `terminated`，终止原因同时写入 `agent_run.termination_reason` 与终止步 `agent_run_step.error_code`。
 - 工具白名单：未注册工具、缺少权限的调用记为 `result=denied` 的步骤（仍消耗预算），不会执行。
-- 零外发分三层保证：① **构建期静态门禁** `scripts/no_egress_audit.py` 用 `ast` 扫 `agent_runtime/` 与 `scripts/`，出现 socket/urllib/http/requests/httpx/subprocess 等符号即 exit 1，`runtime.py` 与 `tools/` 不接受任何豁免；② **代码事实**：工具层只接受 `ToolContext`（SQLAlchemy session），三个只读工具经 `ctx.backend` 查库，`draft_followup` 只写 `review_queue`；③ **运行时护栏** `EgressGuard` 挂载 socket / urllib / http.client（装了 requests/httpx 时可选挂载其 `send`/`request`，`find_spec` 判定，不新增依赖），仅放行内部数据库端点，命中即计数并以 `egress_blocked` 终止，`uninstall()` 逐个还原。部署建议：容器用 `--network none` 或 egress 网络策略兜底。
+- 零外发分两层：① **静态结构审计（构建期强制）** `scripts/no_egress_audit.py` 用 `ast` 扫 `agent_runtime/` 与 `scripts/` 全部交付模块，命中 socket/ssl/urllib/http.client/requests/httpx/aiohttp/subprocess/ftplib/smtplib/telnetlib/xmlrpc/asyncio 或 `os.system`/`os.popen` 即打印 `VIOLATION 文件:行号 符号` 并 **退出码 1**，`runtime.py` 与 `tools/` 不接受任何豁免；这是验收期保证（约束本仓库源码），不是内核级防火墙。② **运行时取证** `EgressGuard` 挂载 socket.connect / socket.create_connection / urllib.request.urlopen / http.client.HTTPConnection.connect（装了 requests/httpx 时可选挂载其 `send`/`request`，`find_spec` 判定，不新增依赖），仅放行内部数据库端点，命中即计数并以 `egress_blocked` 终止，`uninstall()` 逐个还原，每个 run 断言 `egress_attempts=0`。已知绕过面归属：subprocess 调 curl/wget 与 `os.system`/`os.popen` 由第一层黑名单直接拦截；已建连接复用与 C 扩展 syscall 不在本单范围（由部署方 `--network none` 或 egress 网络策略兜底）；DNS 不算应用层外发。
 
 ## 目录
 
