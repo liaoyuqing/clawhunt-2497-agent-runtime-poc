@@ -2,12 +2,14 @@
 
 命令：python -m pytest tests/test_audit.py tests/test_runtime.py tests/test_migration.py -q
 实测：
-  agent_run 字段：id、run_id、agent_id、initiator_id、org_id、site_id、status、
-    started_at、finished_at、total_tokens、termination_reason、egress_attempts、model_name
-  initiator_id 定义见 agent_runtime/models.py:39
-  0 工具运行也有 run 行 + 1 条 llm.final 步；终止运行终态行 tool_name=runtime.terminate
+  agent_run 14 列（需求 9 + 平台 5）：id、run_id、agent_id、initiator_id、org_id、site_id、
+    status、started_at、finished_at、total_tokens、created_at、created_by、updated_at、deleted_at
+  模型定义见 agent_runtime/models.py，建表语句见 alembic/versions/0001_agent_runtime.py
+  agent_run_step 11 列（需求 7 + 平台 4）：id、run_id、seq、tool_name、input_summary、
+    output_summary、latency_ms、result、created_at、updated_at、deleted_at
+  0 工具运行也有 run 行 + 1 条 llm.final 步；终止运行末步 tool_name=runtime.terminate、result=terminated
   seq 从 1 连续递增，summary 非空且截断到 600 字符；total_tokens=48 等于 Mock 三次用量之和
   两次运行 run_id 不同，steps 不串号；review_queue.run_id 可反查 agent_run
   并发/顺序两 run -> count_runs=2，各自步数正确
-  迁移：alembic upgrade head 建三表（列数 17/12/15），downgrade base 可回滚
+  迁移：alembic upgrade head 建三表（列数 14/11/15），downgrade base 可回滚，再 upgrade head 复原
 证据：docs/checks/pytest.log、docs/checks/alembic-cli.log

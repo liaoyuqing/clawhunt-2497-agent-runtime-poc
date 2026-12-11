@@ -8,5 +8,5 @@ PASS unauthorized
 PASS egress
 PASS no-egress-audit
 PASS catalog-20-scenarios
-OFFLINE SELF-TEST OK (290 checks)
+OFFLINE SELF-TEST OK (296 checks)
 exit_code=0

@@ -1,8 +1,10 @@
 """SQLAlchemy 2.0 模型。
 
 三张表：agent_run / agent_run_step（审计）与 review_queue（复核队列）。
-审计表按工单字段清单建列，并保留业务表约定的 id(UUID)、org_id、site_id、
-created_at、created_by、updated_at、deleted_at；run_id 同时是业务语义主键（唯一）。
+两张审计表严格按需求列清单建列，不新增语义列：
+agent_run = 需求 9 列 + 平台通用 5 列（id / created_at / created_by / updated_at / deleted_at）；
+agent_run_step = 需求 7 列 + 平台通用 4 列（id / created_at / updated_at / deleted_at）。
+终止原因写在 agent_run_step 的 result 与 input/output_summary 里，agent_run 不设该列。
 """
 from __future__ import annotations
 
@@ -43,9 +45,6 @@ class AgentRun(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    termination_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    egress_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    model_name: Mapped[str] = mapped_column(String(64), nullable=False, default="unknown")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
     updated_at: Mapped[datetime] = mapped_column(
@@ -71,7 +70,6 @@ class AgentRunStep(Base):
     output_summary: Mapped[str] = mapped_column(Text, nullable=False)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     result: Mapped[str] = mapped_column(String(16), nullable=False)
-    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow

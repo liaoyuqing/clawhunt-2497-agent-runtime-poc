@@ -16,11 +16,12 @@ def test_completed_run_is_fully_recorded(harness: Harness) -> None:
     run = harness.audit.get_run(result.run_id)
     assert run is not None
     assert run["status"] == "completed"
-    assert run["termination_reason"] is None
+    assert "termination_reason" not in run
     assert run["agent_id"] == "agent-01"
     assert run["initiator_id"] == "user-01"
     assert run["total_tokens"] == 32
-    assert run["model_name"] == "mock-deterministic-v1"
+    assert run["created_by"] == "user-01"
+    assert result.model_name == "mock-deterministic-v1"
     assert run["finished_at"] >= run["started_at"]
 
     steps = harness.audit.list_steps(result.run_id)
@@ -53,13 +54,12 @@ def test_terminated_run_persists_reason(harness: Harness) -> None:
     assert result.status == "terminated"
     run = harness.audit.get_run(result.run_id)
     assert run["status"] == "terminated"
-    assert run["termination_reason"] == "max_steps_exceeded"
+    assert "termination_reason" not in run
 
     steps = harness.audit.list_steps(result.run_id)
     last = steps[-1]
     assert last["tool_name"] == "runtime.terminate"
-    assert last["result"] == "termination"
-    assert last["error_code"] == "max_steps_exceeded"
+    assert last["result"] == "terminated"
     assert "max_steps_exceeded" in last["output_summary"]
 
 
@@ -85,6 +85,6 @@ def test_denied_call_is_audited_and_queue_untouched(harness: Harness) -> None:
 
     steps = harness.audit.list_steps(result.run_id)
     assert steps[0]["result"] == "denied"
-    assert steps[0]["error_code"] == "unauthorized_tool"
+    assert "unauthorized_tool" in steps[0]["output_summary"]
     assert "draft_write" in steps[0]["output_summary"]
     assert harness.review.count() == 0

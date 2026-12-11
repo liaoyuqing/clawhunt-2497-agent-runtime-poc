@@ -49,12 +49,12 @@ def test_scenario(scenario: Scenario, harness: Harness) -> None:
     run = harness.audit.get_run(result.run_id)
     assert run is not None
     assert run["status"] == result.status
-    assert run["termination_reason"] == result.termination_reason
+    assert "termination_reason" not in run
     assert run["agent_id"] == scenario.principal.agent_id
     assert run["org_id"] == str(scenario.principal.org_id)
     assert run["site_id"] == str(scenario.principal.site_id)
     assert run["started_at"] and run["finished_at"]
-    assert run["egress_attempts"] == 0
+    assert run["created_by"] == scenario.principal.initiator_id
     assert run["total_tokens"] == result.total_tokens > 0
 
     steps = harness.audit.list_steps(result.run_id)
@@ -64,8 +64,12 @@ def test_scenario(scenario: Scenario, harness: Harness) -> None:
         assert stored["tool_name"]
         assert stored["input_summary"]
         assert stored["output_summary"]
-        assert stored["result"] in {"ok", "error", "denied", "termination"}
+        assert stored["result"] in {"ok", "error", "denied", "terminated"}
         assert stored["latency_ms"] >= 0
+
+    if scenario.expected_termination:
+        assert steps[-1]["tool_name"] == "runtime.terminate"
+        assert scenario.expected_termination in steps[-1]["output_summary"]
 
     for check in scenario.checks:
         check(result, harness)

@@ -92,7 +92,9 @@ def _alembic(env: dict[str, str]) -> str:
         "print('tables=' + ','.join(tables))\n"
         "for name in ('agent_run', 'agent_run_step', 'review_queue'):\n"
         "    if name in tables:\n"
-        "        print(name + '_columns=' + str(len(inspector.get_columns(name))))\n"
+        "        columns = [c['name'] for c in inspector.get_columns(name)]\n"
+        "        print(name + '_columns=' + str(len(columns)))\n"
+        "        print(name + '_column_names=' + ','.join(columns))\n"
     )
     parts = [
         _run(["-m", "alembic", "upgrade", "head"], env=scratch_env),
@@ -100,8 +102,18 @@ def _alembic(env: dict[str, str]) -> str:
         _run(["-c", inspect_code], env=scratch_env),
         _run(["-m", "alembic", "downgrade", "base"], env=scratch_env),
         _run(["-c", inspect_code], env=scratch_env),
+        _run(["-m", "alembic", "upgrade", "head"], env=scratch_env),
+        _run(["-c", inspect_code], env=scratch_env),
     ]
     return "\n".join(parts)
+
+
+def _pytest_scenarios(env: dict[str, str]) -> str:
+    """20 个场景由 pytest 参数化驱动：先列用例 id，再跑结果。"""
+    return "\n".join([
+        _run(["-m", "pytest", "tests/test_scenarios.py", "--collect-only", "-q"], env=env),
+        _run(["-m", "pytest", "tests/test_scenarios.py", "-q"], env=env),
+    ])
 
 
 def _compose(env: dict[str, str]) -> str:
@@ -123,6 +135,7 @@ def main() -> int:
     env = _base_env()
 
     _log("pytest", "# 全量测试（20 个场景 + 边界 + 迁移 + 出网守卫还原/并发记账）", _run(["-m", "pytest", "-q"], env=env))
+    _log("pytest-scenarios", "# 20 个场景由 pytest 参数化驱动（用例 id 列表 + 结果）", _pytest_scenarios(env))
     _log("ac-matrix", "# 20 个场景逐条复跑（独立脚本，不依赖 pytest 断言）", _run(["-m", "scripts.ac_matrix"], env=env))
     _log("alembic-cli", "# alembic 迁移证据（临时库）", _alembic(env))
 

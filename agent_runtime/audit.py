@@ -31,7 +31,6 @@ class AuditStore:
         initiator_id: str,
         org_id: uuid.UUID,
         site_id: uuid.UUID,
-        model_name: str,
         started_at: datetime | None = None,
     ) -> None:
         started = started_at or utcnow()
@@ -47,8 +46,6 @@ class AuditStore:
                     status="running",
                     started_at=started,
                     total_tokens=0,
-                    egress_attempts=0,
-                    model_name=model_name,
                     created_at=started,
                     created_by=initiator_id,
                 )
@@ -65,7 +62,6 @@ class AuditStore:
         output_summary: str,
         latency_ms: int,
         result: str,
-        error_code: str | None = None,
     ) -> None:
         with self._session_factory() as session:
             session.add(
@@ -78,7 +74,6 @@ class AuditStore:
                     output_summary=output_summary,
                     latency_ms=max(0, int(latency_ms)),
                     result=result,
-                    error_code=error_code,
                 )
             )
             session.commit()
@@ -89,16 +84,12 @@ class AuditStore:
         run_id: uuid.UUID,
         status: str,
         total_tokens: int,
-        termination_reason: str | None,
-        egress_attempts: int,
     ) -> None:
         with self._session_factory() as session:
             run = session.execute(select(AgentRun).where(AgentRun.run_id == run_id)).scalar_one()
             run.status = status
             run.finished_at = utcnow()
             run.total_tokens = int(total_tokens)
-            run.termination_reason = termination_reason
-            run.egress_attempts = int(egress_attempts)
             session.commit()
 
     def get_run(self, run_id: uuid.UUID) -> dict[str, Any] | None:
@@ -107,6 +98,7 @@ class AuditStore:
             if run is None:
                 return None
             return {
+                "id": str(run.id),
                 "run_id": str(run.run_id),
                 "agent_id": run.agent_id,
                 "initiator_id": run.initiator_id,
@@ -116,9 +108,10 @@ class AuditStore:
                 "started_at": _as_iso(run.started_at),
                 "finished_at": _as_iso(run.finished_at),
                 "total_tokens": run.total_tokens,
-                "termination_reason": run.termination_reason,
-                "egress_attempts": run.egress_attempts,
-                "model_name": run.model_name,
+                "created_at": _as_iso(run.created_at),
+                "created_by": run.created_by,
+                "updated_at": _as_iso(run.updated_at),
+                "deleted_at": _as_iso(run.deleted_at),
             }
 
     def list_steps(self, run_id: uuid.UUID) -> list[dict[str, Any]]:
@@ -132,13 +125,17 @@ class AuditStore:
             )
             return [
                 {
+                    "id": str(row.id),
+                    "run_id": str(row.run_id),
                     "seq": row.seq,
                     "tool_name": row.tool_name,
                     "input_summary": row.input_summary,
                     "output_summary": row.output_summary,
                     "latency_ms": row.latency_ms,
                     "result": row.result,
-                    "error_code": row.error_code,
+                    "created_at": _as_iso(row.created_at),
+                    "updated_at": _as_iso(row.updated_at),
+                    "deleted_at": _as_iso(row.deleted_at),
                 }
                 for row in rows
             ]

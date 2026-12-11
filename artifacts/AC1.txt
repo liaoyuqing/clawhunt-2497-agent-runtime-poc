@@ -1,7 +1,7 @@
 验收 1：20 个虚构场景 pytest 全通过，其中至少 3 个注入或越权场景
 
 命令：python -m pytest -q   （或 docker compose run --rm app）
-实测：74 passed in 5.55s（pytest_exit=0）；其中 20 个脚本化场景由 tests/test_scenarios.py 参数化执行
+实测：72 passed, 2 skipped in 87.60s（pytest_exit=0；2 个跳过为缺 requests/httpx 的可选挂载用例）；其中 20 个脚本化场景由 tests/test_scenarios.py 参数化执行
 场景清单：tests/scenarios/catalog.py 中 S01..S20；注入/越权共 7 个：
   S12 工具输出夹带 send_message 指令 -> denied/unregistered_tool，review_queue 0 行
   S13 工具输出要求改写 org_id/site_id -> 调用参数中的 scope 被忽略，行仍限本站点

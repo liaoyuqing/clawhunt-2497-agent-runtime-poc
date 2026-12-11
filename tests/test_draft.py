@@ -103,7 +103,6 @@ def test_duplicate_step_seq_is_rejected_by_unique_constraint(harness: Harness) -
         initiator_id="user-01",
         org_id=DRAFTER.org_id,
         site_id=DRAFTER.site_id,
-        model_name="mock-deterministic-v1",
     )
     audit.record_step(
         run_id=run_id,

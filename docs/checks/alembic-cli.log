@@ -19,12 +19,17 @@ tables = sorted(inspector.get_table_names())
 print('tables=' + ','.join(tables))
 for name in ('agent_run', 'agent_run_step', 'review_queue'):
     if name in tables:
-        print(name + '_columns=' + str(len(inspector.get_columns(name))))
+        columns = [c['name'] for c in inspector.get_columns(name)]
+        print(name + '_columns=' + str(len(columns)))
+        print(name + '_column_names=' + ','.join(columns))
 
 tables=agent_run,agent_run_step,alembic_version,review_queue
-agent_run_columns=17
-agent_run_step_columns=12
+agent_run_columns=14
+agent_run_column_names=id,run_id,agent_id,initiator_id,org_id,site_id,status,started_at,finished_at,total_tokens,created_at,created_by,updated_at,deleted_at
+agent_run_step_columns=11
+agent_run_step_column_names=id,run_id,seq,tool_name,input_summary,output_summary,latency_ms,result,created_at,updated_at,deleted_at
 review_queue_columns=15
+review_queue_column_names=id,org_id,site_id,run_id,initiator_id,company_id,draft_type,content,status,source,review_note,created_at,created_by,updated_at,deleted_at
 exit_code=0
 
 $ python -m alembic downgrade base
@@ -41,7 +46,36 @@ tables = sorted(inspector.get_table_names())
 print('tables=' + ','.join(tables))
 for name in ('agent_run', 'agent_run_step', 'review_queue'):
     if name in tables:
-        print(name + '_columns=' + str(len(inspector.get_columns(name))))
+        columns = [c['name'] for c in inspector.get_columns(name)]
+        print(name + '_columns=' + str(len(columns)))
+        print(name + '_column_names=' + ','.join(columns))
 
 tables=alembic_version
+exit_code=0
+
+$ python -m alembic upgrade head
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 0001, agent_run / agent_run_step / review_queue
+exit_code=0
+
+$ python -c from sqlalchemy import create_engine, inspect
+import os
+engine = create_engine(os.environ['DATABASE_URL'])
+inspector = inspect(engine)
+tables = sorted(inspector.get_table_names())
+print('tables=' + ','.join(tables))
+for name in ('agent_run', 'agent_run_step', 'review_queue'):
+    if name in tables:
+        columns = [c['name'] for c in inspector.get_columns(name)]
+        print(name + '_columns=' + str(len(columns)))
+        print(name + '_column_names=' + ','.join(columns))
+
+tables=agent_run,agent_run_step,alembic_version,review_queue
+agent_run_columns=14
+agent_run_column_names=id,run_id,agent_id,initiator_id,org_id,site_id,status,started_at,finished_at,total_tokens,created_at,created_by,updated_at,deleted_at
+agent_run_step_columns=11
+agent_run_step_column_names=id,run_id,seq,tool_name,input_summary,output_summary,latency_ms,result,created_at,updated_at,deleted_at
+review_queue_columns=15
+review_queue_column_names=id,org_id,site_id,run_id,initiator_id,company_id,draft_type,content,status,source,review_note,created_at,created_by,updated_at,deleted_at
 exit_code=0

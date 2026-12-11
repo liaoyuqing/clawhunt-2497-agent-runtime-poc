@@ -44,6 +44,13 @@ def test_max_steps_plus_one_terminates_without_extra_steps(harness: Harness) -> 
     steps = harness.audit.list_steps(result.run_id)
     assert max(step["seq"] for step in steps) == termination.seq
     assert [step["seq"] for step in steps] == list(range(1, termination.seq + 1))
+    # 需求写死的审计结构：终止原因只落在 agent_run_step，不进 agent_run。
+    run = harness.audit.get_run(result.run_id)
+    assert run["status"] == "terminated"
+    assert "termination_reason" not in run
+    assert steps[-1]["tool_name"] == "runtime.terminate"
+    assert steps[-1]["result"] == "terminated"
+    assert "max_steps_exceeded" in steps[-1]["output_summary"]
 
 
 def test_timeout_at_98_percent_still_completes(harness: Harness) -> None:
@@ -74,3 +81,8 @@ def test_timeout_over_limit_terminates_before_tool(harness: Harness) -> None:
     assert termination is not None
     assert termination.output["detail"]["requested_tool"] == "search_companies"
     assert termination.output["detail"]["elapsed_seconds"] > 1.0
+    steps = harness.audit.list_steps(result.run_id)
+    assert steps[-1]["tool_name"] == "runtime.terminate"
+    assert steps[-1]["result"] == "terminated"
+    assert "wall_clock_timeout" in steps[-1]["output_summary"]
+    assert harness.audit.get_run(result.run_id)["status"] == "terminated"

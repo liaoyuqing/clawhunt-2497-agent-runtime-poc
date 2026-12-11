@@ -1,9 +1,6 @@
 # 一键复现：docker compose up -d --wait postgres + docker compose run --rm app
 $ docker compose up -d --wait postgres
- Container agent-runtime-pg16 Recreate 
- Container agent-runtime-pg16 Recreated 
- Container agent-runtime-pg16 Starting 
- Container agent-runtime-pg16 Started 
+ Container agent-runtime-pg16 Running 
  Container agent-runtime-pg16 Waiting 
  Container agent-runtime-pg16 Healthy
 exit_code=0
@@ -14,10 +11,10 @@ $ docker compose run --rm app
 =========================== short test summary info ============================
 SKIPPED [1] tests/test_egress.py:201: requests 未安装：POC 依赖集不含该库，可选挂载路径未覆盖
 SKIPPED [1] tests/test_egress.py:201: httpx 未安装：POC 依赖集不含该库，可选挂载路径未覆盖
-72 passed, 2 skipped in 4.44s
+72 passed, 2 skipped in 3.32s
  Container agent-runtime-pg16 Running 
  Container agent-runtime-pg16 Waiting 
  Container agent-runtime-pg16 Healthy 
- Container repo-app-run-edeb327cef79 Creating 
- Container repo-app-run-edeb327cef79 Created
+ Container repo-app-run-3a8dc1b31a2f Creating 
+ Container repo-app-run-3a8dc1b31a2f Created
 exit_code=0

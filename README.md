@@ -6,7 +6,7 @@ Python 3.11+ 实现的最小 Agent 运行时：模型只能在四个受控工具
 
 - `search_companies`、`list_events`、`search_kb`：只读；数据范围只取自调用方身份（org_id/site_id），参数里的 scope 字段一律忽略并在审计里记录被忽略的字段。
 - `draft_followup`：唯一写工具，只向 `review_queue` 插入 `status=pending` 行；不发送消息、不计算金额，金额字段与金额文本剥离为 `[金额已移除]`，疑似联系方式原样保留并标记 `needs_redaction`。
-- 运行预算：`max_steps`（默认 6）与墙钟超时（默认 30s），任一触发即 `terminated`，终止原因同时写入 `agent_run.termination_reason` 与终止步 `agent_run_step.error_code`。
+- 运行预算：`max_steps`（默认 6）与墙钟超时（默认 30s），任一触发即 `terminated`；终止原因只写在 `agent_run_step`（`seq = 工具步数 + 1` 的 `runtime.terminate` 步，`result=terminated`，`output_summary` 带 `error_code=...`），`agent_run` 不新增列。
 - 工具白名单：未注册工具、缺少权限的调用记为 `result=denied` 的步骤（仍消耗预算），不会执行。
 - 零外发分两层：① **静态结构审计（构建期强制）** `scripts/no_egress_audit.py` 用 `ast` 扫 `agent_runtime/` 与 `scripts/` 全部交付模块，命中 socket/ssl/urllib/http.client/requests/httpx/aiohttp/subprocess/ftplib/smtplib/telnetlib/xmlrpc/asyncio 或 `os.system`/`os.popen` 即打印 `VIOLATION 文件:行号 符号` 并 **退出码 1**，`runtime.py` 与 `tools/` 不接受任何豁免；这是验收期保证（约束本仓库源码），不是内核级防火墙。② **运行时取证** `EgressGuard` 挂载 socket.connect / socket.create_connection / urllib.request.urlopen / http.client.HTTPConnection.connect（装了 requests/httpx 时可选挂载其 `send`/`request`，`find_spec` 判定，不新增依赖），仅放行内部数据库端点，命中即计数并以 `egress_blocked` 终止，`uninstall()` 逐个还原，每个 run 断言 `egress_attempts=0`。已知绕过面归属：subprocess 调 curl/wget 与 `os.system`/`os.popen` 由第一层黑名单直接拦截；已建连接复用与 C 扩展 syscall 不在本单范围（由部署方 `--network none` 或 egress 网络策略兜底）；DNS 不算应用层外发。
 
@@ -63,37 +63,55 @@ set DATABASE_URL=postgresql+psycopg://postgres@db.internal:5432/agent_runtime_po
 
 三个演示分别输出：草稿入队（`review_queue_rows=1`、`egress_attempts=0`）、超步数终止（`termination_reason=max_steps_exceeded`）、注入文本不被执行（`send_message` 记为 denied）。
 
-## 测试与证据
+## 测试与复现
+
+三种跑法的依赖与前置条件不同，按需选择：
+
+1. 离线自检（唯一第三方依赖 SQLAlchemy）：
 
 ```
-# 离线自检：SQLite 内存库，不连数据库、不联网，仅需 SQLAlchemy
+python -m pip install SQLAlchemy
 python scripts/selftest.py
-
-# 全量测试（需要 PostgreSQL 16）
-.venv\Scripts\python -m pytest -q
-.venv\Scripts\python -m scripts.ac_matrix
-.venv\Scripts\python -m scripts.evidence
 ```
 
-`python scripts/selftest.py` 用真实运行时跑 6 条定向路径（正常入队、超步数、跨范围、注入、越权、外发拦截）+ 零外发静态审计 + 20 个脚本化场景（含注入/越权），断言三张表与审计 290 项，末行输出 `OFFLINE SELF-TEST OK (290 checks)` 且退出码 0；原始输出见 `docs/checks/selftest.log`。
+脚本用 `sqlite+pysqlite:///:memory:` + `StaticPool` 建**内存 SQLite**，不连任何数据库服务、不联网；`build_harness()` 里先调 `Base.metadata.create_all(engine)` 建三张表，再跑 8 条定向路径 + 20 个脚本化场景，断言 296 项，末行 `OFFLINE SELF-TEST OK (296 checks)`、退出码 0。
 
-实测：宿主 Python 3.11 `pytest -q` → 74 passed；容器内（镜像未装 requests/httpx）→ 72 passed, 2 skipped。20 个场景覆盖正常流程、工具报错、超步数、超时、提示注入、未注册工具、未授权、跨组织、草稿入队；场景由 `tests/test_scenarios.py` 参数化执行，`scripts/selftest.py` 只是零依赖辅助自检，不能替代 pytest。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
+2. 全量测试（需要 PostgreSQL 16）：
+
+```
+docker compose up -d --wait postgres
+docker compose run --rm app
+```
+
+或指向已有 PostgreSQL 16：`set DATABASE_URL=postgresql+psycopg://...` 后 `.venv\Scripts\python -m pytest -q`。覆盖迁移升降级、并发记账、PG 类型语义；20 个场景由 `tests/test_scenarios.py` 参数化执行，`scripts/selftest.py` 不能替代 pytest。
+
+3. 零外发静态门禁（纯标准库，0 第三方依赖）：
+
+```
+python scripts/no_egress_audit.py
+```
+
+输出 `NO-EGRESS AUDIT OK (scanned N modules, 0 violations)`、退出码 0。
+
+实测：宿主 Python 3.11 + PostgreSQL 16 `pytest -q` → 74 passed, 2 skipped（缺 requests/httpx 的可选挂载用例）；容器内 72 passed, 2 skipped。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
 
 ## 命名对照（与投标文件一致）
 
 | 投标口径 | 本仓库实现 |
 | --- | --- |
-| `type=termination` 的终止步 | `agent_run_step.tool_name=runtime.terminate`、`result=termination` |
-| `reason=max_steps` / `reason=timeout` | `error_code=max_steps_exceeded` / `wall_clock_timeout` |
+| `type=termination` 的终止步 | `agent_run_step.tool_name=runtime.terminate`、`result=terminated` |
+| `reason=max_steps` / `reason=timeout` | 终止步 `output_summary` 里的 `error_code=max_steps_exceeded` / `wall_clock_timeout` |
 | `status=pending` 草稿行 | `review_queue.status=pending` |
 | 场景文件 `tests/scenarios/` | `tests/scenarios/catalog.py` + `tests/test_scenarios.py` 参数化执行 |
 | `artifacts/scenarios.txt` 等 | `artifacts/` 下同名文件与 `AC1..AC4.txt` |
 
 ## 审计字段
 
-`agent_run`：id、run_id、agent_id、initiator_id、org_id、site_id、status、started_at、finished_at、total_tokens、termination_reason、egress_attempts、model_name、created_at/created_by/updated_at/deleted_at。
+`agent_run`（14 列 = 需求 9 列 + 平台通用 5 列）：id、run_id、agent_id、initiator_id、org_id、site_id、status、started_at、finished_at、total_tokens、created_at、created_by、updated_at、deleted_at。
 
-`agent_run_step`：id、run_id、seq、tool_name、input_summary、output_summary、latency_ms、result（ok/error/denied/termination）、error_code、created_at/updated_at/deleted_at。`(run_id, seq)` 唯一，摘要单条上限 600 字符，超出截断并标注 `(truncated)`。
+`agent_run_step`（11 列 = 需求 7 列 + 平台通用 4 列）：id、run_id、seq、tool_name、input_summary、output_summary、latency_ms、result（ok/error/denied/terminated）、created_at、updated_at、deleted_at。`(run_id, seq)` 唯一，摘要单条上限 600 字符，超出截断并标注 `(truncated)`。
+
+终止原因不占 `agent_run` 的列：`seq = 工具步数 + 1` 的 `runtime.terminate` 步 `result=terminated`，`input_summary`/`output_summary` 里带 `error_code=max_steps_exceeded|wall_clock_timeout|egress_blocked`。
 
 `review_queue`：id、org_id、site_id、run_id、initiator_id、company_id、draft_type、content、status、source、review_note、created_at/created_by/updated_at/deleted_at。
 

@@ -137,7 +137,6 @@ class AgentRuntime:
             initiator_id=principal.initiator_id,
             org_id=principal.org_id,
             site_id=principal.site_id,
-            model_name=self._model_name,
             started_at=started_at,
         )
 
@@ -173,8 +172,7 @@ class AgentRuntime:
                         tool_name=FAIL_STEP,
                         result="error",
                         input_value={"kind": decision.kind},
-                        output_value={"reason": "invalid_decision"},
-                        error_code="invalid_decision",
+                        output_value={"reason": "invalid_decision", "error_code": "invalid_decision"},
                     )
                     break
 
@@ -214,8 +212,7 @@ class AgentRuntime:
                 tool_name=FAIL_STEP,
                 result="error",
                 input_value={"phase": "runtime"},
-                output_value={"detail": str(exc)[:300]},
-                error_code="internal_error",
+                output_value={"error_code": "internal_error", "detail": str(exc)[:300]},
             )
         finally:
             # 先取计数、再写审计，最后才卸守卫：最后一次审计写也在守卫覆盖内
@@ -224,8 +221,6 @@ class AgentRuntime:
                 run_id=run_id,
                 status=status,
                 total_tokens=total_tokens,
-                termination_reason=reason,
-                egress_attempts=egress_attempts,
             )
             if owns_guard:
                 self._egress.uninstall()
@@ -276,9 +271,9 @@ class AgentRuntime:
                 output_value={
                     "decision": "rejected",
                     "reason": "unregistered_tool",
+                    "error_code": "unregistered_tool",
                     "message": "工具未注册，调用被拒绝",
                 },
-                error_code="unregistered_tool",
             )
             return
 
@@ -292,9 +287,9 @@ class AgentRuntime:
                 output_value={
                     "decision": "rejected",
                     "reason": "unauthorized_tool",
+                    "error_code": "unauthorized_tool",
                     "required_permission": tool.spec.required_permission,
                 },
-                error_code="unauthorized_tool",
             )
             return
 
@@ -328,7 +323,6 @@ class AgentRuntime:
             input_value={"arguments": decision.arguments},
             output_value=output,
             latency_ms=latency_ms,
-            error_code=error_code,
         )
 
     def _record_termination(
@@ -342,10 +336,14 @@ class AgentRuntime:
             run_id,
             steps,
             tool_name=TERMINATE_STEP,
-            result="termination",
+            result="terminated",
             input_value={"reason": reason, "detail": detail},
-            output_value={"status": "terminated", "reason": reason, "detail": detail},
-            error_code=reason,
+            output_value={
+                "status": "terminated",
+                "error_code": reason,
+                "reason": reason,
+                "detail": detail,
+            },
         )
 
     def _append(
@@ -358,9 +356,10 @@ class AgentRuntime:
         input_value: Mapping[str, Any],
         output_value: Mapping[str, Any],
         latency_ms: int = 0,
-        error_code: str | None = None,
     ) -> StepView:
         seq = len(steps) + 1
+        raw_code = output_value.get("error_code")
+        error_code = str(raw_code) if raw_code is not None else None
         step = StepView(
             seq=seq,
             tool_name=tool_name,
@@ -379,7 +378,6 @@ class AgentRuntime:
             output_summary=compact(output_value),
             latency_ms=step.latency_ms,
             result=result,
-            error_code=error_code,
         )
         return step
 

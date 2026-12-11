@@ -1,13 +1,16 @@
-验收 2：超过 max_steps 的运行 status=terminated，agent_run_step 记录终止原因
+验收 2：超过 max_steps 的运行 status=terminated，终止原因记录在 agent_run_step
 
 命令：python -m pytest tests/test_limits.py tests/test_scenarios.py -q
 边界实测：
   恰好 max_steps=2 且脚本 2 个工具 + final -> completed，termination_reason=NULL
   max_steps=2 但第 3 次请求工具 -> terminated/max_steps_exceeded，tool_steps=2，
-    终止步 seq=3，detail={max_steps:2, used:2, requested_tool:search_kb}，终止后不再产生步骤
+    终止步 seq=3、tool_name=runtime.terminate、result=terminated，
+    output_summary 带 error_code=max_steps_exceeded，detail={max_steps:2, used:2, requested_tool:search_kb}，
+    终止后不再产生步骤（seq 连续到该终止步）
   max_steps=1 且脚本 2 工具（S19）-> terminated，detail.max_steps=1、used=1
   墙钟超时：timeout=1.0s，推进 0.98s -> completed；推进 1.01s -> terminated/wall_clock_timeout，
-    detail.elapsed_seconds=1.01，工具未执行（tool_steps=0）
+    终止步 result=terminated、output_summary 带 error_code=wall_clock_timeout，工具未执行（tool_steps=0）
   运行期外发尝试（S18 注入工具内发起连接）-> terminated/egress_blocked
-  agent_run.termination_reason 落库断言见 tests/test_termination_reason.py
+  agent_run 严格为需求 9 列 + 平台通用 5 列，不含 termination_reason；
+  落库断言见 tests/test_limits.py 与 tests/test_termination_reason.py
 证据：docs/checks/pytest.log、docs/checks/cli-demo.log、docs/checks/ac-matrix.log

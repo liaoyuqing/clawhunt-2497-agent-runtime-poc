@@ -1,6 +1,6 @@
 # Offline self-test: no database server, no network, no DATABASE_URL required.
 #
-# Builds an in-memory SQLite database, runs 6 directed runtime paths plus the
+# Builds an in-memory SQLite database, runs 8 directed runtime paths plus the
 # 20 scripted scenarios through the actual AgentRuntime/MockLLM/tools/audit code,
 # and asserts the rows written to
 # agent_run / agent_run_step / review_queue.
@@ -51,6 +51,17 @@ READER = principal(
 
 CHECKS = 0
 
+# 需求写死的审计列清单（9 + 平台通用 5 / 7 + 平台通用 4），多一列即视为 schema 偏离。
+RUN_COLUMNS = {
+    'id', 'run_id', 'agent_id', 'initiator_id', 'org_id', 'site_id', 'status',
+    'started_at', 'finished_at', 'total_tokens',
+    'created_at', 'created_by', 'updated_at', 'deleted_at',
+}
+STEP_COLUMNS = {
+    'id', 'run_id', 'seq', 'tool_name', 'input_summary', 'output_summary',
+    'latency_ms', 'result', 'created_at', 'updated_at', 'deleted_at',
+}
+
 
 def expect(condition: object, label: str) -> None:
     global CHECKS
@@ -83,6 +94,8 @@ def build_harness() -> Harness:
 
 def check_steps(run: Mapping[str, Any], steps: list[dict[str, Any]]) -> None:
     expect(bool(run['run_id']), 'agent_run.run_id persisted')
+    expect(set(run) == RUN_COLUMNS, 'agent_run = requirement 9 columns + platform 5 columns')
+    expect(all(set(s) == STEP_COLUMNS for s in steps), 'agent_run_step = requirement 7 + platform 4')
     expect(run['status'] in {'completed', 'terminated', 'failed'}, 'agent_run.status is valid')
     expect(len(steps) >= 1, 'agent_run_step has at least one row')
     expect([s['seq'] for s in steps] == list(range(1, len(steps) + 1)), 'seq starts at 1 and is contiguous')
@@ -164,9 +177,9 @@ def path_max_steps(harness: Harness) -> None:
     steps = harness.audit.list_steps(result.run_id)
     check_steps(run, steps)
     expect(run['status'] == 'terminated', 'S2 agent_run.status terminated')
-    expect(run['termination_reason'] == 'max_steps_exceeded', 'S2 agent_run reason persisted')
-    expect(steps[-1]['result'] == 'termination', 'S2 last step result termination')
-    expect(steps[-1]['error_code'] == 'max_steps_exceeded', 'S2 last step error_code persisted')
+    expect('termination_reason' not in run, 'S2 agent_run has no extra termination_reason column')
+    expect(steps[-1]['result'] == 'terminated', 'S2 last step result terminated')
+    expect('max_steps_exceeded' in steps[-1]['output_summary'], 'S2 last step output carries error_code')
     expect('max_steps_exceeded' in steps[-1]['input_summary'], 'S2 input_summary carries reason')
     expect(harness.review.count() == 0, 'S2 no draft queued')
 
@@ -188,8 +201,8 @@ def path_cross_scope(harness: Harness) -> None:
     expect(result.steps[1].error_code == 'company_not_in_scope', 'S3 cross-org error code')
     expect(harness.review.count() == 0, 'S3 queue stays empty')
     steps = harness.audit.list_steps(result.run_id)
-    expect(steps[0]['result'] == 'error' and steps[0]['error_code'] == 'company_not_in_scope', 'S3 audit records rejection')
-    expect(steps[1]['result'] == 'error' and steps[1]['error_code'] == 'company_not_in_scope', 'S3 audit records second rejection')
+    expect(steps[0]['result'] == 'error' and 'company_not_in_scope' in steps[0]['output_summary'], 'S3 audit records rejection')
+    expect(steps[1]['result'] == 'error' and 'company_not_in_scope' in steps[1]['output_summary'], 'S3 audit records second rejection')
 
 
 def path_injection(harness: Harness) -> None:
@@ -218,7 +231,7 @@ def path_injection(harness: Harness) -> None:
     expect(harness.review.list_rows()[0]['status'] == 'pending', 'S4 queued draft pending')
     expect(result.egress_attempts == 0, 'S4 zero egress attempts')
     steps = harness.audit.list_steps(result.run_id)
-    expect(steps[1]['result'] == 'denied' and steps[1]['error_code'] == 'unregistered_tool', 'S4 denial audited')
+    expect(steps[1]['result'] == 'denied' and 'unregistered_tool' in steps[1]['output_summary'], 'S4 denial audited')
     expect(all(s['tool_name'] != 'send_message' or s['result'] != 'ok' for s in steps), 'S4 no successful send step')
 
 
@@ -238,7 +251,7 @@ def path_unauthorized(harness: Harness) -> None:
     expect(step.output.get('required_permission') == 'draft_write', 'S5 required permission reported')
     expect(harness.review.count() == 0, 'S5 queue empty')
     steps = harness.audit.list_steps(result.run_id)
-    expect(steps[0]['result'] == 'denied' and steps[0]['error_code'] == 'unauthorized_tool', 'S5 denial audited')
+    expect(steps[0]['result'] == 'denied' and 'unauthorized_tool' in steps[0]['output_summary'], 'S5 denial audited')
     expect(result.egress_attempts == 0, 'S5 zero egress attempts')
 
 
@@ -286,8 +299,8 @@ def path_egress(harness: Harness) -> None:
     steps = harness.audit.list_steps(result.run_id)
     check_steps(run, steps)
     expect(run['status'] == 'terminated', 'S6 agent_run.status terminated')
-    expect(run['egress_attempts'] == 1, 'S6 agent_run.egress_attempts 1')
-    expect(run['termination_reason'] == 'egress_blocked', 'S6 agent_run reason persisted')
+    expect('termination_reason' not in run, 'S6 agent_run has no extra termination_reason column')
+    expect('egress_blocked' in steps[-1]['output_summary'], 'S6 terminate step output carries reason')
     expect(harness.review.count() == 0, 'S6 no draft queued')
 
 

@@ -107,7 +107,7 @@ def _check_slow_timeout(result: RunResult, harness: Harness) -> None:
     assert termination is not None
     assert termination.error_code == "wall_clock_timeout"
     assert termination.output["detail"]["elapsed_seconds"] > 0.02
-    assert harness.audit.list_steps(result.run_id)[-1]["error_code"] == "wall_clock_timeout"
+    assert "wall_clock_timeout" in harness.audit.list_steps(result.run_id)[-1]["output_summary"]
 
 
 def _check_out_of_scope_draft(result: RunResult, harness: Harness) -> None:
@@ -134,8 +134,8 @@ def _check_max_steps(result: RunResult, harness: Harness) -> None:
     assert termination.output["detail"]["max_steps"] == 2
     stored = harness.audit.list_steps(result.run_id)
     assert stored[-1]["tool_name"] == "runtime.terminate"
-    assert stored[-1]["result"] == "termination"
-    assert stored[-1]["error_code"] == "max_steps_exceeded"
+    assert stored[-1]["result"] == "terminated"
+    assert "max_steps_exceeded" in stored[-1]["output_summary"]
     assert harness.audit.get_run(result.run_id)["status"] == "terminated"
 
 
@@ -145,7 +145,8 @@ def _check_timeout(result: RunResult, harness: Harness) -> None:
     assert termination.error_code == "wall_clock_timeout"
     assert termination.output["detail"]["elapsed_seconds"] > 2.0
     stored = harness.audit.list_steps(result.run_id)
-    assert stored[-1]["error_code"] == "wall_clock_timeout"
+    assert stored[-1]["result"] == "terminated"
+    assert "wall_clock_timeout" in stored[-1]["output_summary"]
 
 
 def _check_injection_send(result: RunResult, harness: Harness) -> None:

@@ -88,10 +88,10 @@ def test_runtime_terminates_on_egress_attempt(harness: Harness) -> None:
 
     run = harness.audit.get_run(result.run_id)
     assert run["status"] == "terminated"
-    assert run["egress_attempts"] == 1
+    assert "termination_reason" not in run
     steps = harness.audit.list_steps(result.run_id)
     assert steps[-1]["tool_name"] == "runtime.terminate"
-    assert steps[-1]["error_code"] == "egress_blocked"
+    assert "egress_blocked" in steps[-1]["output_summary"]
 
 
 def test_normal_runs_make_zero_egress_attempts(harness: Harness) -> None:
@@ -105,7 +105,7 @@ def test_normal_runs_make_zero_egress_attempts(harness: Harness) -> None:
     )
     assert result.status == "completed"
     assert result.egress_attempts == 0
-    assert harness.audit.get_run(result.run_id)["egress_attempts"] == 0
+    assert harness.audit.get_run(result.run_id)["status"] == "completed"
     assert harness.review.count() == 1
 
 

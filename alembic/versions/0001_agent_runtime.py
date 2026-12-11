@@ -1,5 +1,9 @@
 """agent_run / agent_run_step / review_queue
 
+两张审计表严格按需求列清单建列：agent_run 为需求 9 列 + 平台通用 5 列，
+agent_run_step 为需求 7 列 + 平台通用 4 列；终止原因不进 agent_run，
+而是落在 agent_run_step 的 result / input_summary / output_summary 上。
+
 Revision ID: 0001
 Revises:
 Create Date: 2026-12-10
@@ -28,9 +32,6 @@ def upgrade() -> None:
         sa.Column("started_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("total_tokens", sa.Integer(), nullable=False, server_default="0"),
-        sa.Column("termination_reason", sa.String(length=64), nullable=True),
-        sa.Column("egress_attempts", sa.Integer(), nullable=False, server_default="0"),
-        sa.Column("model_name", sa.String(length=64), nullable=False, server_default="unknown"),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
         sa.Column("created_by", sa.String(length=64), nullable=False, server_default="system"),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
@@ -49,7 +50,6 @@ def upgrade() -> None:
         sa.Column("output_summary", sa.Text(), nullable=False),
         sa.Column("latency_ms", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("result", sa.String(length=16), nullable=False),
-        sa.Column("error_code", sa.String(length=64), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
         sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True),

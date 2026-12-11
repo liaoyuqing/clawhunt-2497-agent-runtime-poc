@@ -19,7 +19,7 @@ def test_max_steps_terminates_and_keeps_sequence(harness: Harness) -> None:
     assert result.status == "terminated"
     steps = harness.audit.list_steps(result.run_id)
     assert steps[-1]["seq"] == len(steps)
-    assert steps[-1]["error_code"] == "max_steps_exceeded"
+    assert "max_steps_exceeded" in steps[-1]["output_summary"]
 
 
 def test_draft_run_has_no_outbound_and_single_queue_row(harness: Harness) -> None:

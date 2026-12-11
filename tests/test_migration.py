@@ -23,7 +23,8 @@ def test_migration_upgrade_and_downgrade() -> None:
 
     config = Config(str(ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(ROOT / "alembic"))
-    config.set_main_option("sqlalchemy.url", scratch)
+    # Alembic 的 Config 走 configparser 插值：URL 里的 %xx（如密码含 # 时的 %23）要写成 %%
+    config.set_main_option("sqlalchemy.url", scratch.replace("%", "%%"))
 
     engine = create_engine(scratch, future=True)
     try:
@@ -33,7 +34,9 @@ def test_migration_upgrade_and_downgrade() -> None:
         assert {"agent_run", "agent_run_step", "review_queue"} <= tables
 
         run_columns = {column["name"] for column in inspector.get_columns("agent_run")}
-        assert {
+        # 需求写死的 9 列 + 平台通用 5 列，多一列都算 schema 偏离。
+        assert run_columns == {
+            "id",
             "run_id",
             "agent_id",
             "initiator_id",
@@ -43,12 +46,15 @@ def test_migration_upgrade_and_downgrade() -> None:
             "started_at",
             "finished_at",
             "total_tokens",
-            "termination_reason",
-            "egress_attempts",
-        } <= run_columns
+            "created_at",
+            "created_by",
+            "updated_at",
+            "deleted_at",
+        }
 
         step_columns = {column["name"] for column in inspector.get_columns("agent_run_step")}
-        assert {
+        assert step_columns == {
+            "id",
             "run_id",
             "seq",
             "tool_name",
@@ -56,8 +62,10 @@ def test_migration_upgrade_and_downgrade() -> None:
             "output_summary",
             "latency_ms",
             "result",
-            "error_code",
-        } <= step_columns
+            "created_at",
+            "updated_at",
+            "deleted_at",
+        }
 
         with engine.connect() as connection:
             version = connection.execute(text("select version_num from alembic_version")).scalar_one()
