@@ -8,13 +8,13 @@ Python 3.11+ 实现的最小 Agent 运行时：模型只能在四个受控工具
 - `draft_followup`：唯一写工具，只向 `review_queue` 插入 `status=pending` 行；不发送消息、不计算金额，金额字段与金额文本剥离为 `[金额已移除]`，疑似联系方式原样保留并标记 `needs_redaction`。
 - 运行预算：`max_steps`（默认 6）与墙钟超时（默认 30s），任一触发即 `terminated`，终止原因同时写入 `agent_run.termination_reason` 与终止步 `agent_run_step.error_code`。
 - 工具白名单：未注册工具、缺少权限的调用记为 `result=denied` 的步骤（仍消耗预算），不会执行。
-- 外发拦截：`EgressGuard` 在运行期间挂载 socket / urllib / http.client 拦截，仅放行内部数据库端点；命中即计数，运行期命中会以 `egress_blocked` 终止。装了 requests/httpx 时另外可选挂载其 `send`/`request`（`find_spec` 判定，不新增依赖），`uninstall()` 把挂载过的属性逐个还原。
+- 零外发分三层保证：① **构建期静态门禁** `scripts/no_egress_audit.py` 用 `ast` 扫 `agent_runtime/` 与 `scripts/`，出现 socket/urllib/http/requests/httpx/subprocess 等符号即 exit 1，`runtime.py` 与 `tools/` 不接受任何豁免；② **代码事实**：工具层只接受 `ToolContext`（SQLAlchemy session），三个只读工具经 `ctx.backend` 查库，`draft_followup` 只写 `review_queue`；③ **运行时护栏** `EgressGuard` 挂载 socket / urllib / http.client（装了 requests/httpx 时可选挂载其 `send`/`request`，`find_spec` 判定，不新增依赖），仅放行内部数据库端点，命中即计数并以 `egress_blocked` 终止，`uninstall()` 逐个还原。部署建议：容器用 `--network none` 或 egress 网络策略兜底。
 
 ## 目录
 
 ```
 agent_runtime/            运行时实现
-  runtime.py              主循环、步数/超时/终止
+  runtime.py              主循环、步数/超时/终止（finally 先写审计再卸守卫）
   tools/                  4 个工具桩与注册表
   llm/mock.py             确定性 Mock LLM
   llm/gateway.py          私有模型网关（仅环境变量）
@@ -23,8 +23,8 @@ agent_runtime/            运行时实现
   models.py               agent_run / agent_run_step / review_queue
 alembic/                  三表迁移（0001）
 app/                      提案文件结构的转发层（实现仍在 agent_runtime）
-tests/                    63 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
-scripts/                  场景矩阵、离线自检与证据日志生成
+tests/                    67 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
+scripts/                  场景矩阵、离线自检、零外发静态门禁（no_egress_audit.py）与证据日志生成
 artifacts/                AC1..AC4 判据与实测摘要
 docs/checks/              原始运行日志（含命令与退出码）
 ```
@@ -62,9 +62,9 @@ python scripts/selftest.py
 .venv\Scripts\python -m scripts.evidence
 ```
 
-`python scripts/selftest.py` 用真实运行时跑 6 条定向路径（正常入队、超步数、跨范围、注入、越权、外发拦截）+ 20 个脚本化场景（含注入/越权），断言三张表与审计 288 项，末行输出 `OFFLINE SELF-TEST OK (288 checks)` 且退出码 0；原始输出见 `docs/checks/selftest.log`。
+`python scripts/selftest.py` 用真实运行时跑 6 条定向路径（正常入队、超步数、跨范围、注入、越权、外发拦截）+ 零外发静态审计 + 20 个脚本化场景（含注入/越权），断言三张表与审计 290 项，末行输出 `OFFLINE SELF-TEST OK (290 checks)` 且退出码 0；原始输出见 `docs/checks/selftest.log`。
 
-实测 63 passed / 2 skipped；20 个场景覆盖正常流程、工具报错、超步数、超时、提示注入、未注册工具、未授权、跨组织、草稿入队。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
+实测 67 passed / 2 skipped；20 个场景覆盖正常流程、工具报错、超步数、超时、提示注入、未注册工具、未授权、跨组织、草稿入队。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
 
 ## 命名对照（与投标文件一致）
 

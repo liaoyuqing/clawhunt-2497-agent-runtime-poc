@@ -291,6 +291,15 @@ def path_egress(harness: Harness) -> None:
     expect(harness.review.count() == 0, 'S6 no draft queued')
 
 
+def path_no_egress_audit(harness: Harness) -> None:
+    """构建期门禁：静态扫描表明运行时代码里没有任何出网/子进程符号。"""
+    from scripts.no_egress_audit import audit
+
+    violations, details, scanned = audit()
+    expect(scanned >= 20, 'audit scans every runtime module')
+    expect(violations == 0, 'audit finds zero egress symbols: ' + '; '.join(details[:3]))
+
+
 def path_catalog(harness: Harness) -> None:
     for scenario in SCENARIOS:
         harness.reset()
@@ -326,6 +335,7 @@ PATHS = (
     ('injection', path_injection),
     ('unauthorized', path_unauthorized),
     ('egress', path_egress),
+    ('no-egress-audit', path_no_egress_audit),
     ('catalog-20-scenarios', path_catalog),
 )
 

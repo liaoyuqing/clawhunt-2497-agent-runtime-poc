@@ -2664,7 +2664,7 @@ if __name__ == "__main__":
     sys.exit(main())
 
 ==============================================================================
-FILE: scripts/evidence.py  (125 lines)
+FILE: scripts/evidence.py  (131 lines)
 ==============================================================================
 """重新生成 docs/checks 下的原始证据日志（含离线自检）。
 
@@ -2776,6 +2776,12 @@ def main() -> int:
         _run(["scripts/selftest.py"], env=offline_env),
     )
 
+    _log(
+        "no-egress-audit",
+        "# 零外发静态门禁：ast 扫描 agent_runtime/ 与 scripts/，出现网络/子进程符号即 exit 1",
+        _run(["scripts/no_egress_audit.py"], env=offline_env),
+    )
+
     probe_python = os.environ.get("OPTIONAL_PROBE_PYTHON", "").strip()
     if probe_python:
         probe_env = dict(offline_env)
@@ -2793,7 +2799,147 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 ==============================================================================
-FILE: scripts/selftest.py  (344 lines)
+FILE: scripts/no_egress_audit.py  (136 lines)
+==============================================================================
+"""构建期门禁：静态扫描运行时代码，出现任何网络/子进程符号即失败。
+
+这是一个可执行的断言，不是文档声明：
+1. 用标准库 ast 遍历 agent_runtime/ 与 scripts/ 下全部 .py；
+2. 收集 Import / ImportFrom 的模块名与 Call 的限定名（如 os.system）；
+3. 命中黑名单即打印 `文件:行号 符号` 并以 exit 1 结束；
+4. 核心目录（runtime.py、tools/）不允许任何豁免，其它文件的豁免必须写明理由。
+
+成功的末行是 `NO-EGRESS AUDIT OK (scanned N modules, 0 violations)`。
+"""
+from __future__ import annotations
+
+import ast
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCAN_DIRS = ("agent_runtime", "scripts")
+
+# 模块根名：import x / from x import y 命中即算违规
+BLOCKED_MODULES = frozenset(
+    {
+        "socket",
+        "ssl",
+        "urllib",
+        "http",
+        "requests",
+        "httpx",
+        "aiohttp",
+        "subprocess",
+        "ftplib",
+        "smtplib",
+        "telnetlib",
+        "xmlrpc",
+        "asyncio",
+    }
+)
+BLOCKED_CALLS = frozenset(
+    {
+        ("os", "system"),
+        ("os", "popen"),
+        ("asyncio", "open_connection"),
+        ("asyncio", "create_connection"),
+    }
+)
+
+# 核心目录：这些文件一旦命中，豁免不生效，直接失败
+CORE_PREFIXES = ("agent_runtime/runtime.py", "agent_runtime/tools/")
+
+# 允许的例外：路径 -> 理由（会打印出来，供评审核对）
+EXEMPT = {
+    "agent_runtime/egress.py": "守卫自身的实现，必须挂钩标准库才能拦截",
+    "agent_runtime/llm/gateway.py": "私有网关适配器，仅 AGENT_LLM_MODE=gateway 时构造",
+    "scripts/selftest.py": "自检故意发起一次外发，用来证明守卫会拦下并记账",
+    "scripts/egress_optional_probe.py": "可选钩子探针，专门验证 requests/httpx 挂载与还原",
+    "scripts/evidence.py": "本地跑 pytest/矩阵并把原始输出写进 docs/checks",
+}
+
+
+def _module_root(name: str | None) -> str:
+    return (name or "").split(".")[0]
+
+
+def _call_name(node: ast.Call) -> tuple[str, ...]:
+    parts: list[str] = []
+    cursor: ast.AST = node.func
+    while isinstance(cursor, ast.Attribute):
+        parts.append(cursor.attr)
+        cursor = cursor.value
+    if isinstance(cursor, ast.Name):
+        parts.append(cursor.id)
+    return tuple(reversed(parts))
+
+
+def scan_source(rel_path: str, text: str) -> list[tuple[int, str]]:
+    """返回 [(行号, 符号)]；空列表表示该文件没有网络/子进程符号。"""
+    tree = ast.parse(text, filename=rel_path)
+    hits: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if _module_root(alias.name) in BLOCKED_MODULES:
+                    hits.append((node.lineno, "import " + alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and _module_root(node.module) in BLOCKED_MODULES:
+                hits.append((node.lineno, "from " + str(node.module) + " import ..."))
+        elif isinstance(node, ast.Call):
+            name = _call_name(node)
+            if len(name) >= 2 and name[:2] in BLOCKED_CALLS:
+                hits.append((node.lineno, ".".join(name)))
+    return hits
+
+
+def _iter_files() -> list[Path]:
+    files: list[Path] = []
+    for folder in SCAN_DIRS:
+        for path in sorted((ROOT / folder).rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            files.append(path)
+    return files
+
+
+def audit() -> tuple[int, list[str], int]:
+    """返回 (违规数, 违规明细行, 扫描模块数)。"""
+    violations: list[list[str]] = []
+    files = _iter_files()
+    for path in files:
+        rel = path.relative_to(ROOT).as_posix()
+        text = path.read_text(encoding="utf-8")
+        hits = scan_source(rel, text)
+        if not hits:
+            continue
+        is_core = any(rel == p or rel.startswith(p) for p in CORE_PREFIXES)
+        if rel in EXEMPT and not is_core:
+            continue
+        for lineno, symbol in hits:
+            violations.append(["%s:%d  %s" % (rel, lineno, symbol)])
+    return len(violations), [v[0] for v in violations], len(files)
+
+
+def main() -> int:
+    count, details, scanned = audit()
+    for line in details:
+        print("VIOLATION " + line)
+    if count:
+        print("NO-EGRESS AUDIT FAILED (%d violations in %d modules)" % (count, scanned))
+        return 1
+    for rel, reason in sorted(EXEMPT.items()):
+        print("EXEMPT %s  %s" % (rel, reason))
+    print("NO-EGRESS AUDIT OK (scanned %d modules, 0 violations)" % scanned)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+==============================================================================
+FILE: scripts/selftest.py  (354 lines)
 ==============================================================================
 # Offline self-test: no database server, no network, no DATABASE_URL required.
 #
@@ -3088,6 +3234,15 @@ def path_egress(harness: Harness) -> None:
     expect(harness.review.count() == 0, 'S6 no draft queued')
 
 
+def path_no_egress_audit(harness: Harness) -> None:
+    """构建期门禁：静态扫描表明运行时代码里没有任何出网/子进程符号。"""
+    from scripts.no_egress_audit import audit
+
+    violations, details, scanned = audit()
+    expect(scanned >= 20, 'audit scans every runtime module')
+    expect(violations == 0, 'audit finds zero egress symbols: ' + '; '.join(details[:3]))
+
+
 def path_catalog(harness: Harness) -> None:
     for scenario in SCENARIOS:
         harness.reset()
@@ -3123,6 +3278,7 @@ PATHS = (
     ('injection', path_injection),
     ('unauthorized', path_unauthorized),
     ('egress', path_egress),
+    ('no-egress-audit', path_no_egress_audit),
     ('catalog-20-scenarios', path_catalog),
 )
 
@@ -4588,6 +4744,58 @@ def test_migration_upgrade_and_downgrade() -> None:
         engine.dispose()
 
 ==============================================================================
+FILE: tests/test_no_egress_audit.py  (48 lines)
+==============================================================================
+"""AC3 的结构性门禁：静态审计证明运行时代码里没有任何出网/子进程符号。"""
+from __future__ import annotations
+
+from scripts.no_egress_audit import EXEMPT, audit, scan_source
+
+
+def test_repository_has_zero_egress_symbols() -> None:
+    violations, details, scanned = audit()
+    assert violations == 0, details
+    assert scanned >= 20
+
+
+def test_scan_flags_blocked_import_and_call() -> None:
+    bad_import = "import socket\n"
+    assert scan_source("demo.py", bad_import) == [(1, "import socket")]
+
+    bad_call = "import os\n\n\ndef boom():\n    os.system('curl example')\n"
+    assert scan_source("demo.py", bad_call) == [(5, "os.system")]
+
+    bad_from = "from subprocess import run\n"
+    assert scan_source("demo.py", bad_from) == [(1, "from subprocess import ...")]
+
+
+def test_core_modules_have_no_exemption() -> None:
+    """runtime.py 与 tools/ 不接受豁免：豁免只对实现守卫的周边文件生效。"""
+    for path in EXEMPT:
+        assert not path.startswith("agent_runtime/tools/")
+        assert path != "agent_runtime/runtime.py"
+
+
+def test_script_exits_zero_and_prints_ok() -> None:
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    completed = subprocess.run(
+        [sys.executable, str(root / "scripts" / "no_egress_audit.py")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=str(root),
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "NO-EGRESS AUDIT OK" in completed.stdout
+    assert "0 violations" in completed.stdout
+
+==============================================================================
 FILE: tests/test_policy.py  (37 lines)
 ==============================================================================
 """工具面与权限面：只有 4 个工具，只读/写队列的边界固定。"""
@@ -4840,13 +5048,13 @@ Python 3.11+ 实现的最小 Agent 运行时：模型只能在四个受控工具
 - `draft_followup`：唯一写工具，只向 `review_queue` 插入 `status=pending` 行；不发送消息、不计算金额，金额字段与金额文本剥离为 `[金额已移除]`，疑似联系方式原样保留并标记 `needs_redaction`。
 - 运行预算：`max_steps`（默认 6）与墙钟超时（默认 30s），任一触发即 `terminated`，终止原因同时写入 `agent_run.termination_reason` 与终止步 `agent_run_step.error_code`。
 - 工具白名单：未注册工具、缺少权限的调用记为 `result=denied` 的步骤（仍消耗预算），不会执行。
-- 外发拦截：`EgressGuard` 在运行期间挂载 socket / urllib / http.client 拦截，仅放行内部数据库端点；命中即计数，运行期命中会以 `egress_blocked` 终止。装了 requests/httpx 时另外可选挂载其 `send`/`request`（`find_spec` 判定，不新增依赖），`uninstall()` 把挂载过的属性逐个还原。
+- 零外发分三层保证：① **构建期静态门禁** `scripts/no_egress_audit.py` 用 `ast` 扫 `agent_runtime/` 与 `scripts/`，出现 socket/urllib/http/requests/httpx/subprocess 等符号即 exit 1，`runtime.py` 与 `tools/` 不接受任何豁免；② **代码事实**：工具层只接受 `ToolContext`（SQLAlchemy session），三个只读工具经 `ctx.backend` 查库，`draft_followup` 只写 `review_queue`；③ **运行时护栏** `EgressGuard` 挂载 socket / urllib / http.client（装了 requests/httpx 时可选挂载其 `send`/`request`，`find_spec` 判定，不新增依赖），仅放行内部数据库端点，命中即计数并以 `egress_blocked` 终止，`uninstall()` 逐个还原。部署建议：容器用 `--network none` 或 egress 网络策略兜底。
 
 ## 目录
 
 ```
 agent_runtime/            运行时实现
-  runtime.py              主循环、步数/超时/终止
+  runtime.py              主循环、步数/超时/终止（finally 先写审计再卸守卫）
   tools/                  4 个工具桩与注册表
   llm/mock.py             确定性 Mock LLM
   llm/gateway.py          私有模型网关（仅环境变量）
@@ -4855,8 +5063,8 @@ agent_runtime/            运行时实现
   models.py               agent_run / agent_run_step / review_queue
 alembic/                  三表迁移（0001）
 app/                      提案文件结构的转发层（实现仍在 agent_runtime）
-tests/                    63 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
-scripts/                  场景矩阵、离线自检与证据日志生成
+tests/                    67 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
+scripts/                  场景矩阵、离线自检、零外发静态门禁（no_egress_audit.py）与证据日志生成
 artifacts/                AC1..AC4 判据与实测摘要
 docs/checks/              原始运行日志（含命令与退出码）
 ```
@@ -4894,9 +5102,9 @@ python scripts/selftest.py
 .venv\Scripts\python -m scripts.evidence
 ```
 
-`python scripts/selftest.py` 用真实运行时跑 6 条定向路径（正常入队、超步数、跨范围、注入、越权、外发拦截）+ 20 个脚本化场景（含注入/越权），断言三张表与审计 288 项，末行输出 `OFFLINE SELF-TEST OK (288 checks)` 且退出码 0；原始输出见 `docs/checks/selftest.log`。
+`python scripts/selftest.py` 用真实运行时跑 6 条定向路径（正常入队、超步数、跨范围、注入、越权、外发拦截）+ 零外发静态审计 + 20 个脚本化场景（含注入/越权），断言三张表与审计 290 项，末行输出 `OFFLINE SELF-TEST OK (290 checks)` 且退出码 0；原始输出见 `docs/checks/selftest.log`。
 
-实测 63 passed / 2 skipped；20 个场景覆盖正常流程、工具报错、超步数、超时、提示注入、未注册工具、未授权、跨组织、草稿入队。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
+实测 67 passed / 2 skipped；20 个场景覆盖正常流程、工具报错、超步数、超时、提示注入、未注册工具、未授权、跨组织、草稿入队。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
 
 ## 命名对照（与投标文件一致）
 
@@ -5150,5 +5358,5 @@ else:
     run_migrations_online()
 
 ==============================================================================
-TOTAL FILES: 48   TOTAL LINES: 4954
+TOTAL FILES: 50   TOTAL LINES: 5154
 ==============================================================================

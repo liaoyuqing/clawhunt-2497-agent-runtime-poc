@@ -108,6 +108,12 @@ def main() -> int:
         _run(["scripts/selftest.py"], env=offline_env),
     )
 
+    _log(
+        "no-egress-audit",
+        "# 零外发静态门禁：ast 扫描 agent_runtime/ 与 scripts/，出现网络/子进程符号即 exit 1",
+        _run(["scripts/no_egress_audit.py"], env=offline_env),
+    )
+
     probe_python = os.environ.get("OPTIONAL_PROBE_PYTHON", "").strip()
     if probe_python:
         probe_env = dict(offline_env)

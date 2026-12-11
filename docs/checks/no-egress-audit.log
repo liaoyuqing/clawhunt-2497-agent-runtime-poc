@@ -1,0 +1,9 @@
+# 零外发静态门禁（构建期）
+$ python scripts/no_egress_audit.py
+EXEMPT agent_runtime/egress.py  守卫自身的实现，必须挂钩标准库才能拦截
+EXEMPT agent_runtime/llm/gateway.py  私有网关适配器，仅 AGENT_LLM_MODE=gateway 时构造
+EXEMPT scripts/egress_optional_probe.py  可选钩子探针，专门验证 requests/httpx 挂载与还原
+EXEMPT scripts/evidence.py  本地跑 pytest/矩阵并把原始输出写进 docs/checks
+EXEMPT scripts/selftest.py  自检故意发起一次外发，用来证明守卫会拦下并记账
+NO-EGRESS AUDIT OK (scanned 29 modules, 0 violations)
+exit_code=0

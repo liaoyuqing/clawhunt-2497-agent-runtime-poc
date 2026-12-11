@@ -1,7 +1,7 @@
 # 全量测试（20 个场景 + 边界 + 迁移 + 出网守卫还原/并发记账）
 $ python -m pytest -q
-..................................................................       [100%]
-66 passed in 68.55s (0:01:08)
+......................................................................   [100%]
+70 passed in 67.48s (0:01:07)
 C:\Users\Administrator\.venvs\hf-bgm\Lib\site-packages\pytest_asyncio\plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
 The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
 
