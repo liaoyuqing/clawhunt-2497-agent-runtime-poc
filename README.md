@@ -24,7 +24,7 @@ agent_runtime/            运行时实现
   termination.py          终止/拒绝原因的结构化记录（StepRecord、parse_record）
 alembic/                  三表迁移（0001）
 app/                      提案文件结构的转发层（实现仍在 agent_runtime）
-tests/                    85 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
+tests/                    87 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
 scripts/                  场景矩阵、离线自检、零外发静态门禁（no_egress_audit.py）与证据日志生成
 artifacts/                AC1..AC4 判据与实测摘要
 docs/checks/              原始运行日志（含命令与退出码）
@@ -94,7 +94,7 @@ python scripts/no_egress_audit.py
 
 输出 `NO-EGRESS AUDIT OK (scanned N modules, 0 violations)`、退出码 0（N=48，含 `tests/`）。把脚本参数指向别处即可对任意代码树做同样审计，用于反向取证。
 
-实测：宿主 Python 3.11 + PostgreSQL 16 `pytest -q` → **85 passed**（装了 requests/httpx 时 85 全过；两者都缺时同一条可选挂载用例 skip，容器内 83 passed, 2 skipped）。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
+实测：宿主 Python 3.11 + PostgreSQL 16 `pytest -q` → **87 passed**（装了 requests/httpx 时 87 全过；两者都缺时同一条可选挂载用例 skip）。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
 
 ## 命名对照（与投标文件一致）
 

@@ -265,6 +265,28 @@ class AgentRuntime:
         principal: Principal,
         decision: Decision,
     ) -> None:
+        if self._run_ended(steps):
+            record = StepRecord(
+                status="denied",
+                error_code="run_terminated",
+                reason="run_terminated",
+                detail={"message": "运行已进入终态，拒绝执行任何工具（含草稿入队）"},
+            )
+            self._append(
+                run_id,
+                steps,
+                tool_name=decision.tool,
+                result="denied",
+                input_value={"arguments": decision.arguments},
+                output_value={
+                    **record.as_dict(),
+                    "decision": "rejected",
+                    "message": "运行已进入终态，拒绝执行任何工具（含草稿入队）",
+                },
+                output_summary=record.to_json(),
+            )
+            return
+
         tool = self._registry.get(decision.tool)
         if tool is None:
             record = StepRecord(
@@ -364,6 +386,19 @@ class AgentRuntime:
             input_value={"reason": reason, "detail": detail},
             output_value=payload,
             output_summary=record.to_json(),
+        )
+
+    @staticmethod
+    def _run_ended(steps: list[StepView]) -> bool:
+        """运行是否已进入终态（终止步 / 最终答复步 / 失败步已落库）。
+
+        循环在写下终态步之后立即 break，这里再在工具执行入口兜一层：
+        即便绕过循环（重放步骤、外部恢复执行、脚本化 LLM 连续给决策），
+        终态之后也不会再执行任何工具，draft_followup 不会写 review_queue。
+        """
+        return any(
+            step.tool_name in RUNTIME_STEPS or step.result == "terminated"
+            for step in steps
         )
 
     def _append(

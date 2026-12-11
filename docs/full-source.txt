@@ -1621,7 +1621,7 @@ class ReviewQueue(Base):
 __all__ = ["AgentRun", "AgentRunStep", "Base", "ReviewQueue", "utcnow"]
 
 ==============================================================================
-FILE: agent_runtime/runtime.py  (415 lines)
+FILE: agent_runtime/runtime.py  (450 lines)
 ==============================================================================
 """Agent 运行循环。
 
@@ -1890,6 +1890,28 @@ class AgentRuntime:
         principal: Principal,
         decision: Decision,
     ) -> None:
+        if self._run_ended(steps):
+            record = StepRecord(
+                status="denied",
+                error_code="run_terminated",
+                reason="run_terminated",
+                detail={"message": "运行已进入终态，拒绝执行任何工具（含草稿入队）"},
+            )
+            self._append(
+                run_id,
+                steps,
+                tool_name=decision.tool,
+                result="denied",
+                input_value={"arguments": decision.arguments},
+                output_value={
+                    **record.as_dict(),
+                    "decision": "rejected",
+                    "message": "运行已进入终态，拒绝执行任何工具（含草稿入队）",
+                },
+                output_summary=record.to_json(),
+            )
+            return
+
         tool = self._registry.get(decision.tool)
         if tool is None:
             record = StepRecord(
@@ -1991,6 +2013,19 @@ class AgentRuntime:
             output_summary=record.to_json(),
         )
 
+    @staticmethod
+    def _run_ended(steps: list[StepView]) -> bool:
+        """运行是否已进入终态（终止步 / 最终答复步 / 失败步已落库）。
+
+        循环在写下终态步之后立即 break，这里再在工具执行入口兜一层：
+        即便绕过循环（重放步骤、外部恢复执行、脚本化 LLM 连续给决策），
+        终态之后也不会再执行任何工具，draft_followup 不会写 review_queue。
+        """
+        return any(
+            step.tool_name in RUNTIME_STEPS or step.result == "terminated"
+            for step in steps
+        )
+
     def _append(
         self,
         run_id: uuid.UUID,
@@ -2067,7 +2102,7 @@ def as_dict(value: Any) -> dict:
 __all__ = ["DEFAULT_LIMIT", "as_dict", "compact"]
 
 ==============================================================================
-FILE: agent_runtime/termination.py  (136 lines)
+FILE: agent_runtime/termination.py  (138 lines)
 ==============================================================================
 """agent_run_step.output_summary 的结构化 schema 与终止原因的唯一读法。
 
@@ -2105,6 +2140,7 @@ ErrorCode = Literal[
     "unregistered_tool",
     "unauthorized_tool",
     "egress_blocked",
+    "run_terminated",
 ]
 
 STATUSES: tuple[str, ...] = ("terminated", "denied")
@@ -2114,6 +2150,7 @@ ERROR_CODES: tuple[str, ...] = (
     "unregistered_tool",
     "unauthorized_tool",
     "egress_blocked",
+    "run_terminated",
 )
 
 
@@ -5651,6 +5688,75 @@ def test_scenario(scenario: Scenario, harness: Harness) -> None:
         check(result, harness)
 
 ==============================================================================
+FILE: tests/test_terminated_guard.py  (65 lines)
+==============================================================================
+"""终态守卫：进入终态后任何工具调用（含 draft_followup）都必须被拒绝且无副作用。"""
+from __future__ import annotations
+
+from agent_runtime.harness import Harness
+from agent_runtime.llm.base import Decision
+from agent_runtime.runtime import RunConfig
+from tests.scenarios import DRAFTER, final, tool
+
+
+def test_tool_after_termination_is_denied_without_side_effect(harness: Harness) -> None:
+    script = (
+        tool("search_companies", {"query": "智造"}),
+        tool("draft_followup", {"company_id": "C-1001", "summary": "终止后不应写入。"}),
+        final(),
+    )
+    runtime = harness.runtime(
+        principal=DRAFTER, script=script, config=RunConfig(max_steps=1, timeout_seconds=5)
+    )
+    result = runtime.run(principal=DRAFTER, task="终态守卫")
+    assert result.status == "terminated"
+    assert result.termination_reason == "max_steps_exceeded"
+    assert harness.review.list_rows() == []
+
+    steps = list(result.steps)
+    seqs = [step.seq for step in steps]
+    # 绕过循环直接调用执行入口：终态之后必须拒绝，且不写 review_queue。
+    runtime._execute_tool(
+        result.run_id,
+        steps,
+        DRAFTER,
+        Decision(kind="tool", tool="draft_followup", arguments={"company_id": "C-1001", "summary": "绕过循环"}),
+    )
+
+    assert harness.review.list_rows() == []
+    last = steps[-1]
+    assert last.tool_name == "draft_followup"
+    assert last.result == "denied"
+    assert last.output["error_code"] == "run_terminated"
+    assert last.output["decision"] == "rejected"
+    stored = harness.audit.list_steps(result.run_id)
+    assert [row["seq"] for row in stored] == seqs + [seqs[-1] + 1]
+    assert stored[-1]["result"] == "denied"
+    assert stored[-1]["tool_name"] == "draft_followup"
+
+
+def test_final_step_also_blocks_later_tools(harness: Harness) -> None:
+    script = (
+        tool("search_companies", {"query": "智造"}),
+        final("完成。"),
+        tool("draft_followup", {"company_id": "C-1002", "summary": "不应执行。"}),
+    )
+    runtime = harness.runtime(principal=DRAFTER, script=script, config=RunConfig(max_steps=4))
+    result = runtime.run(principal=DRAFTER, task="终态守卫 2")
+    assert result.status == "completed"
+    assert harness.review.list_rows() == []
+
+    steps = list(result.steps)
+    runtime._execute_tool(
+        result.run_id,
+        steps,
+        DRAFTER,
+        Decision(kind="tool", tool="draft_followup", arguments={"company_id": "C-1002", "summary": "绕过"} ),
+    )
+    assert harness.review.list_rows() == []
+    assert steps[-1].result == "denied"
+
+==============================================================================
 FILE: tests/test_termination_reason.py  (173 lines)
 ==============================================================================
 """AC2/AC4：终止原因以结构化字段落在 agent_run_step 上，并在 ORM 层提供只读派生视图。
@@ -5906,7 +6012,7 @@ agent_runtime/            运行时实现
   termination.py          终止/拒绝原因的结构化记录（StepRecord、parse_record）
 alembic/                  三表迁移（0001）
 app/                      提案文件结构的转发层（实现仍在 agent_runtime）
-tests/                    85 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
+tests/                    87 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
 scripts/                  场景矩阵、离线自检、零外发静态门禁（no_egress_audit.py）与证据日志生成
 artifacts/                AC1..AC4 判据与实测摘要
 docs/checks/              原始运行日志（含命令与退出码）
@@ -5976,7 +6082,7 @@ python scripts/no_egress_audit.py
 
 输出 `NO-EGRESS AUDIT OK (scanned N modules, 0 violations)`、退出码 0（N=48，含 `tests/`）。把脚本参数指向别处即可对任意代码树做同样审计，用于反向取证。
 
-实测：宿主 Python 3.11 + PostgreSQL 16 `pytest -q` → **85 passed**（装了 requests/httpx 时 85 全过；两者都缺时同一条可选挂载用例 skip，容器内 83 passed, 2 skipped）。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
+实测：宿主 Python 3.11 + PostgreSQL 16 `pytest -q` → **87 passed**（装了 requests/httpx 时 87 全过；两者都缺时同一条可选挂载用例 skip）。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
 
 ## 命名对照（与投标文件一致）
 
@@ -6277,7 +6383,3 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 CMD ["python", "-m", "pytest", "-q"]
-
-==============================================================================
-TOTAL FILES: 55   TOTAL LINES: 6055
-==============================================================================

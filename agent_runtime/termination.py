@@ -34,6 +34,7 @@ ErrorCode = Literal[
     "unregistered_tool",
     "unauthorized_tool",
     "egress_blocked",
+    "run_terminated",
 ]
 
 STATUSES: tuple[str, ...] = ("terminated", "denied")
@@ -43,6 +44,7 @@ ERROR_CODES: tuple[str, ...] = (
     "unregistered_tool",
     "unauthorized_tool",
     "egress_blocked",
+    "run_terminated",
 )
 
 

@@ -24,5 +24,5 @@ EXEMPT tests/test_egress.py  urllib.request  用例需要真实 urllib 请求才
 EXEMPT tests/test_gateway.py  urllib.request  用例需要构造本地假网关请求来验证网关适配器
 EXEMPT tests/test_no_egress_audit.py  subprocess  用例需要以子进程跑审计脚本本身（本地命令，shell=False）
 EXEMPT tests/test_no_egress_audit.py  subprocess.run  用例需要以子进程跑审计脚本本身（本地命令，shell=False）
-NO-EGRESS AUDIT OK (scanned 48 modules, 0 violations)
+NO-EGRESS AUDIT OK (scanned 49 modules, 0 violations)
 exit_code=0

@@ -1,5 +1,5 @@
 # 反向取证：同样的门禁对违规样例必须变红（os.system / socket / subprocess(shell=True)）
-$ python scripts/no_egress_audit.py E:\Temp\tmp_vn38042
+$ python scripts/no_egress_audit.py E:\Temp\tmplb6u895l
 VIOLATION scripts/bad.py:5  os.system
 VIOLATION scripts/shell_true.py:1  import subprocess
 VIOLATION scripts/shell_true.py:3  subprocess.run(shell=True)
