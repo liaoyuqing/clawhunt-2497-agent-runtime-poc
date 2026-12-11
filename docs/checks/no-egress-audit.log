@@ -1,4 +1,4 @@
-# 零外发静态门禁（构建期）
+# 零外发静态门禁：ast 扫描 agent_runtime/ 与 scripts/，出现网络/子进程符号即 exit 1
 $ python scripts/no_egress_audit.py
 EXEMPT agent_runtime/egress.py  守卫自身的实现，必须挂钩标准库才能拦截
 EXEMPT agent_runtime/llm/gateway.py  私有网关适配器，仅 AGENT_LLM_MODE=gateway 时构造

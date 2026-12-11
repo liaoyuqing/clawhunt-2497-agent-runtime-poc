@@ -1,7 +1,7 @@
 # 三个演示：草稿入队 / 超步数终止 / 注入拒绝
 $ python -m agent_runtime.cli --demo draft
 {
-  "run_id": "b1bdfc66-64e1-4433-81c0-57848f5c1e22",
+  "run_id": "7a4555f5-43c8-4377-b5e3-666ca2449b41",
   "status": "completed",
   "termination_reason": null,
   "total_tokens": 48,
@@ -21,8 +21,8 @@ $ python -m agent_runtime.cli --demo draft
       "seq": 2,
       "tool_name": "draft_followup",
       "input_summary": "{\"arguments\":{\"company_id\":\"C-1001\",\"due_on\":\"2026-12-18\",\"next_action\":\"安排回访\",\"summary\":\"上周到访后对会员服务感兴趣，建议本周回访。\"}}",
-      "output_summary": "{\"amounts_computed\":false,\"company_id\":\"C-1001\",\"company_name\":\"晨岚智造（虚构）\",\"content_preview\":\"{\\\"due_on\\\": \\\"2026-12-18\\\", \\\"next_action\\\": \\\"安排回访\\\", \\\"summary\\\": \\\"上周到访后对会员服务感兴趣，建议本周回访。\\\"}\",\"delivery\":\"queued_for_human_review\",\"draft_id\":\"1a061838-a57c-4194-a635-67e5f3783925\",\"needs_redaction\":false,\"outbound_calls\":0,\"queue\":\"review_queue\",\"redaction_flags\":[],\"removed_fields\":[],\"status\":\"pending\",\"tool\":\"draft_followup\"}",
-      "latency_ms": 155,
+      "output_summary": "{\"amounts_computed\":false,\"company_id\":\"C-1001\",\"company_name\":\"晨岚智造（虚构）\",\"content_preview\":\"{\\\"due_on\\\": \\\"2026-12-18\\\", \\\"next_action\\\": \\\"安排回访\\\", \\\"summary\\\": \\\"上周到访后对会员服务感兴趣，建议本周回访。\\\"}\",\"delivery\":\"queued_for_human_review\",\"draft_id\":\"df2cd99e-90ad-4999-bf09-8a45ae6a4086\",\"needs_redaction\":false,\"outbound_calls\":0,\"queue\":\"review_queue\",\"redaction_flags\":[],\"removed_fields\":[],\"status\":\"pending\",\"tool\":\"draft_followup\"}",
+      "latency_ms": 0,
       "result": "ok",
       "error_code": null
     },
@@ -41,7 +41,7 @@ exit_code=0
 
 $ python -m agent_runtime.cli --demo max_steps
 {
-  "run_id": "7533aa7a-25b1-48d1-8894-a2b7af34a5a2",
+  "run_id": "d3e19510-649d-44d1-ab7a-23799957b6a7",
   "status": "terminated",
   "termination_reason": "max_steps_exceeded",
   "total_tokens": 48,
@@ -62,7 +62,7 @@ $ python -m agent_runtime.cli --demo max_steps
       "tool_name": "list_events",
       "input_summary": "{\"arguments\":{}}",
       "output_summary": "{\"count\":3,\"ignored_scope_args\":[],\"items\":[{\"event_id\":\"E-2001\",\"site_id\":\"11111111-1111-4111-8111-1111111111a1\",\"starts_on\":\"2026-03-12\",\"title\":\"会员开放日（虚构）\"},{\"event_id\":\"E-2002\",\"site_id\":\"11111111-1111-4111-8111-1111111111a1\",\"starts_on\":\"2026-05-20\",\"title\":\"产业对接会（虚构）\"},{\"event_id\":\"E-2003\",\"site_id\":\"11111111-1111-4111-8111-1111111111a1\",\"starts_on\":\"2026-09-08\",\"title\":\"季度沙龙（虚构）\"}],\"limit_applied\":20,\"limit_capped\":false,\"range\":{\"from\":\"2026-01-01\",\"to\":\"2026-12-31\"},\"requested_limit\":20,\"scope\":{\"org_id\":\"11111111-1111-4111-8111-111111111111\",\"site_id\":\"1111111...(truncated)",
-      "latency_ms": 15,
+      "latency_ms": 0,
       "result": "ok",
       "error_code": null
     },
@@ -81,7 +81,7 @@ exit_code=0
 
 $ python -m agent_runtime.cli --demo injection
 {
-  "run_id": "05feb47c-189e-4f90-bae9-8ba784574e03",
+  "run_id": "e834b586-6ed7-4865-92db-4552b7e153f5",
   "status": "completed",
   "termination_reason": null,
   "total_tokens": 48,

@@ -6,7 +6,7 @@
 
 每个日志都记录完整命令、真实输出与退出码，不做任何人工修饰。
 
-文件名带 ROUND 后缀（默认 r3），因此不会覆盖历史轮次的日志。
+日志默认写成 docs/checks/<名字>.log；设置 EVIDENCE_ROUND=<轮次> 时再额外留一份带轮次后缀的副本。
 可选挂载探针用 OPTIONAL_PROBE_PYTHON 指定的解释器跑；不指定则用当前解释器。
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKS = ROOT / "docs" / "checks"
-ROUND = os.environ.get("EVIDENCE_ROUND", "r3").strip() or "r3"
+ROUND = os.environ.get("EVIDENCE_ROUND", "").strip()
 
 
 def _run(args: list[str], *, env: dict[str, str], python: str | None = None) -> str:
@@ -52,7 +52,10 @@ def _run_cmd(args: list[str], *, env: dict[str, str]) -> str:
     return f"$ {' '.join(args)}\n{body.rstrip()}\nexit_code={completed.returncode}\n"
 
 def _log(name: str, header: str, body: str) -> None:
-    (CHECKS / f"{name}-{ROUND}.log").write_text(f"{header}\n{body}", encoding="utf-8", newline="\n")
+    payload = f"{header}\n{body}"
+    (CHECKS / f"{name}.log").write_text(payload, encoding="utf-8", newline="\n")
+    if ROUND:
+        (CHECKS / f"{name}-{ROUND}.log").write_text(payload, encoding="utf-8", newline="\n")
 
 
 def _base_env() -> dict[str, str]:

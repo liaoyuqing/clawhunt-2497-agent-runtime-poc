@@ -1,6 +1,6 @@
 验收 2：超过 max_steps 的运行 status=terminated，agent_run_step 记录终止原因
 
-命令：.venv\Scripts\python.exe -m pytest tests/test_limits.py tests/test_scenarios.py -q
+命令：python -m pytest tests/test_limits.py tests/test_scenarios.py -q
 边界实测：
   恰好 max_steps=2 且脚本 2 个工具 + final -> completed，termination_reason=NULL
   max_steps=2 但第 3 次请求工具 -> terminated/max_steps_exceeded，tool_steps=2，
@@ -9,4 +9,5 @@
   墙钟超时：timeout=1.0s，推进 0.98s -> completed；推进 1.01s -> terminated/wall_clock_timeout，
     detail.elapsed_seconds=1.01，工具未执行（tool_steps=0）
   运行期外发尝试（S18 注入工具内发起连接）-> terminated/egress_blocked
-证据：docs/checks/pytest-r3.log、docs/checks/cli-demo-r3.log、docs/checks/ac-matrix-r3.log
+  agent_run.termination_reason 落库断言见 tests/test_termination_reason.py
+证据：docs/checks/pytest.log、docs/checks/cli-demo.log、docs/checks/ac-matrix.log
