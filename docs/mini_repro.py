@@ -5,13 +5,17 @@ import json, sqlite3
 KEYS = {"status", "error_code", "reason", "detail"}
 CODES = {"max_steps_exceeded", "wall_clock_timeout", "unregistered_tool",
          "unauthorized_tool", "egress_blocked", "run_terminated"}
-COLS = {
-    "agent_run": "id run_id agent_id initiator_id org_id site_id status started_at "
-                 "finished_at total_tokens created_at created_by updated_at deleted_at",
-    "agent_run_step": "id run_id seq tool_name input_summary output_summary latency_ms "
-                      "result created_at updated_at deleted_at",
-    "review_queue": " ".join("c%d" % i for i in range(15)).replace("c3", "status"),
-}
+RUN_DDL = ("create table agent_run (id text, run_id text, agent_id text, initiator_id text, "
+           "org_id text, site_id text, status text, started_at text, finished_at text, "
+           "total_tokens text, created_at text, created_by text, updated_at text, "
+           "deleted_at text)")
+STEP_DDL = ("create table agent_run_step (id text, run_id text, seq text, tool_name text, "
+            "input_summary text, output_summary text, latency_ms text, result text, "
+            "created_at text, updated_at text, deleted_at text)")
+QUEUE_DDL = ("create table review_queue (id text, run_id text, company_id text, status text, "
+             "summary text, created_at text, created_by text, org_id text, site_id text, "
+             "agent_id text, initiator_id text, updated_at text, deleted_at text, "
+             "reviewed_at text, reviewed_by text)")
 # 工具 -> (是否需要写库, 需要的授权范围)；只读工具不写任何表
 TOOLS = {"sc": (False, "reader"), "le": (False, "reader"), "kb": (False, "reader"),
          "df": (True, "reader"), "export_all": (False, "admin")}
@@ -122,8 +126,8 @@ AUTHZ = ("export_all",)
 
 def main():
     db = sqlite3.connect(":memory:")
-    for name, cols in COLS.items():
-        db.execute("create table %s (%s)" % (name, ",".join(c + " text" for c in cols.split())))
+    for ddl in (RUN_DDL, STEP_DDL, QUEUE_DDL):
+        db.execute(ddl)
     guard, rt, n = NetGuard(), None, 0
     rt = Run(db, guard, 4)
     for i, spec in enumerate(OK):                 # AC1：全部正常收尾
@@ -145,7 +149,7 @@ def main():
     assert q[0] == 5 and q[1] == "pending", q                       # AC3：只入队
     ro = "ro-read"
     assert rt.run(ro, parse("sc|le|kb|final")) == "completed"
-    assert db.execute("select count(*) from review_queue where c1=?", (ro,)).fetchone()[0] == 0
+    assert db.execute("select count(*) from review_queue where run_id=?", (ro,)).fetchone()[0] == 0
     n += 2
     codes = set()
     for (s,) in db.execute("select output_summary from agent_run_step where tool_name=?",
