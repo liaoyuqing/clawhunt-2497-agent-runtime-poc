@@ -1,0 +1,12 @@
+# 离线自检：SQLite 内存库，不连数据库、不联网（任意装有 SQLAlchemy 的 Python 3.11+ 可跑）
+$ python scripts/selftest.py
+PASS healthy-flow
+PASS max-steps
+PASS cross-scope
+PASS injection
+PASS unauthorized
+PASS egress
+PASS no-egress-audit
+PASS catalog-20-scenarios
+OFFLINE SELF-TEST OK (290 checks)
+exit_code=0
