@@ -16,5 +16,9 @@
   并发记账：8 线程 x 25 次外发尝试 -> blocked=200、guard.count=200、target 去重后仍 200
   可选挂载：装了 requests/httpx 时 Session.request/Session.send/Client.send/AsyncClient.send
     一并拦截并还原（docs/checks/egress-optional.log）；未装则 pytest.skip 写明未覆盖
-  构建期门禁：python scripts/no_egress_audit.py 扫描 29 个模块、0 命中即 exit 0
-证据：docs/checks/pytest.log、docs/checks/cli-demo.log（review=1, egress=0）、docs/checks/no-egress-audit.log
+  构建期门禁：python scripts/no_egress_audit.py 扫描 48 个模块（agent_runtime/ + scripts/ + tests/）、
+    0 命中即 exit 0；豁免精确到「文件 + 符号」，子进程必须 shell=False
+  反向取证：同一脚本对违规样例（os.system / socket / subprocess(shell=True)）exit 1，
+    打印 4 条 VIOLATION 明细（docs/checks/no-egress-audit-reverse.log）
+证据：docs/checks/pytest.log、docs/checks/cli-demo.log（review=1, egress=0）、
+  docs/checks/no-egress-audit.log、docs/checks/no-egress-audit-reverse.log

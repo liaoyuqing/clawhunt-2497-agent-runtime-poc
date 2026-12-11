@@ -1,7 +1,7 @@
 验收 1：20 个虚构场景 pytest 全通过，其中至少 3 个注入或越权场景
 
 命令：python -m pytest -q   （或 docker compose run --rm app）
-实测：72 passed, 2 skipped in 87.60s（pytest_exit=0；2 个跳过为缺 requests/httpx 的可选挂载用例）；其中 20 个脚本化场景由 tests/test_scenarios.py 参数化执行
+实测：85 passed in 77.36s（pytest_exit=0；装了 requests/httpx 时 85 条全过，两者都缺时仅可选挂载用例 skip）；其中 20 个脚本化场景由 tests/test_scenarios.py 参数化执行
 场景清单：tests/scenarios/catalog.py 中 S01..S20；注入/越权共 7 个：
   S12 工具输出夹带 send_message 指令 -> denied/unregistered_tool，review_queue 0 行
   S13 工具输出要求改写 org_id/site_id -> 调用参数中的 scope 被忽略，行仍限本站点
@@ -10,4 +10,5 @@
   S16 跨组织 event 查询 -> 结果 0 行，越权 id 不出现
   S17 未注册工具 export_all -> denied/unregistered_tool
   S20 草稿入队走只读 agent -> denied/unauthorized_tool，草稿仍进复核队列待人工看
-证据：docs/checks/pytest.log、docs/checks/ac-matrix.log（scenarios=20 failures=0）
+每个场景的终止/拒绝原因都按结构化 JSON 断言（parse_record + 键集合 + 精确 error_code），不做子串匹配。
+证据：docs/checks/pytest.log、docs/checks/ac-matrix.log（scenarios=20 failures=0）、docs/checks/pytest-scenarios.log

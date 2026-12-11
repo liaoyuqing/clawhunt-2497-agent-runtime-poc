@@ -1,0 +1,8 @@
+# 反向取证：同样的门禁对违规样例必须变红（os.system / socket / subprocess(shell=True)）
+$ python scripts/no_egress_audit.py E:\Temp\tmp_vn38042
+VIOLATION scripts/bad.py:5  os.system
+VIOLATION scripts/shell_true.py:1  import subprocess
+VIOLATION scripts/shell_true.py:3  subprocess.run(shell=True)
+VIOLATION tests/test_leak.py:1  import socket
+NO-EGRESS AUDIT FAILED (4 violations in 3 modules)
+exit_code=1

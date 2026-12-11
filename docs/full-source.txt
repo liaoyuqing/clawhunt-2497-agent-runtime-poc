@@ -12,7 +12,7 @@ from .runtime import AgentRuntime, RunConfig, RunResult, StepView
 __all__ = ["AgentRuntime", "RunConfig", "RunResult", "StepView"]
 
 ==============================================================================
-FILE: agent_runtime/audit.py  (218 lines)
+FILE: agent_runtime/audit.py  (238 lines)
 ==============================================================================
 """审计与复核队列写入。
 
@@ -29,6 +29,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from .models import AgentRun, AgentRunStep, ReviewQueue, utcnow
+from .termination import parse_record
 
 
 def _as_iso(value: datetime | None) -> str | None:
@@ -79,6 +80,10 @@ class AuditStore:
         latency_ms: int,
         result: str,
     ) -> None:
+        # 终止/拒绝步的 output_summary 必须是合法结构化 JSON：越界就地抛错，
+        # 不让脏记录进库（AC2 要求终止原因可机器断言）。
+        if result in ("terminated", "denied"):
+            parse_record(output_summary)
         with self._session_factory() as session:
             session.add(
                 AgentRunStep(
@@ -129,6 +134,21 @@ class AuditStore:
                 "updated_at": _as_iso(run.updated_at),
                 "deleted_at": _as_iso(run.deleted_at),
             }
+
+    def get_termination_reason(self, run_id: uuid.UUID) -> str | None:
+        """结构化读入口：本 run 的终止原因（AC2）。
+
+        不是 agent_run 的列，而是从 agent_run_step 的终止步解析：
+        tool_name=runtime.terminate、result=terminated，output_summary 是固定四键 JSON，
+        error_code 即原因。没有终止步时返回 None。
+        """
+        with self._session_factory() as session:
+            run = session.execute(
+                select(AgentRun).where(AgentRun.run_id == run_id)
+            ).scalar_one_or_none()
+            if run is None:
+                return None
+            return run.termination_reason
 
     def list_steps(self, run_id: uuid.UUID) -> list[dict[str, Any]]:
         with self._session_factory() as session:
@@ -1430,7 +1450,7 @@ class MockLLM:
 __all__ = ["MockLLM"]
 
 ==============================================================================
-FILE: agent_runtime/models.py  (115 lines)
+FILE: agent_runtime/models.py  (167 lines)
 ==============================================================================
 """SQLAlchemy 2.0 模型。
 
@@ -1439,11 +1459,14 @@ FILE: agent_runtime/models.py  (115 lines)
 agent_run = 需求 9 列 + 平台通用 5 列（id / created_at / created_by / updated_at / deleted_at）；
 agent_run_step = 需求 7 列 + 平台通用 4 列（id / created_at / updated_at / deleted_at）。
 终止原因写在 agent_run_step 的 result 与 input/output_summary 里，agent_run 不设该列。
+AgentRun.termination_reason 是只读派生属性（不是列）：它按 AC2 从本 run 的
+runtime.terminate 步解析 error_code 返回，不新增列、不参与 create_table、不影响迁移列数。
 """
 from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 
 from sqlalchemy import (
     DateTime,
@@ -1455,7 +1478,9 @@ from sqlalchemy import (
     Uuid,
     Index,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from .termination import TERMINATE_TOOL_NAME, reason_of
 
 
 def utcnow() -> datetime:
@@ -1490,6 +1515,46 @@ class AgentRun(Base):
         Index("ix_agent_run_org_site_started", "org_id", "site_id", "started_at"),
     )
 
+    def __init__(self, **kwargs: Any) -> None:
+        """id（平台主键）与 run_id（业务运行号）取同一个 uuid。
+
+        两者同值后 session.get(AgentRun, run_id) 取到的就是这一行，
+        AC2 的只读派生属性 termination_reason 因此有稳定的读取入口。
+        列清单不变：仍是需求 9 列 + 平台通用 5 列，未新增任何列。
+        """
+        super().__init__(**kwargs)
+        run_id = kwargs.get("run_id")
+        if run_id is not None:
+            self.id = run_id
+
+    steps: Mapped[list["AgentRunStep"]] = relationship(
+        "AgentRunStep",
+        primaryjoin="AgentRun.run_id == AgentRunStep.run_id",
+        order_by="AgentRunStep.seq",
+        viewonly=True,
+    )
+
+    @property
+    def termination_reason(self) -> str | None:
+        """只读派生属性：本 run 的终止原因（AC2）。
+
+        需求固定了 agent_run 的列清单（run_id、agent_id、initiator_id、org_id、
+        site_id、status、started_at、finished_at、total_tokens），不含"终止原因"列，
+        因此原因按 AC2 落在 agent_run_step 上：终止步 tool_name=runtime.terminate、
+        result=terminated，output_summary 是固定四键 JSON，error_code 即原因。
+
+        本属性只是读视图：不新增列、不参与 create_table、不影响迁移列数，
+        不带 setter。它解析同一份结构化载荷，因此与 agent_run_step 行、与内存里的
+        RunResult.termination_reason 三者取值恒等。
+        """
+        for step in self.steps:
+            if step.tool_name != TERMINATE_TOOL_NAME and step.result != "terminated":
+                continue
+            reason = reason_of(step.output_summary)
+            if reason:
+                return reason
+        return None
+
 
 class AgentRunStep(Base):
     __tablename__ = "agent_run_step"
@@ -1515,6 +1580,13 @@ class AgentRunStep(Base):
         Index("ix_agent_run_step_run", "run_id"),
         Index("ix_agent_run_step_tool", "tool_name"),
     )
+
+    @property
+    def termination_reason(self) -> str | None:
+        """只读派生属性：本步的结构化终止原因；非终止/拒绝步返回 None。"""
+        if self.result not in ("terminated", "denied"):
+            return None
+        return reason_of(self.output_summary)
 
 
 class ReviewQueue(Base):
@@ -1549,7 +1621,7 @@ class ReviewQueue(Base):
 __all__ = ["AgentRun", "AgentRunStep", "Base", "ReviewQueue", "utcnow"]
 
 ==============================================================================
-FILE: agent_runtime/runtime.py  (394 lines)
+FILE: agent_runtime/runtime.py  (415 lines)
 ==============================================================================
 """Agent 运行循环。
 
@@ -1575,11 +1647,16 @@ from .fixtures import StubBackend
 from .iam import Principal
 from .llm.base import Decision, LLMClient, build_prompt
 from .summary import compact
+from .termination import (
+    TERMINATE_TOOL_NAME,
+    StepRecord,
+    parse_record,
+)
 from .tools.base import ToolContext
 from .tools.registry import ToolRegistry
 
 FINAL_STEP = "llm.final"
-TERMINATE_STEP = "runtime.terminate"
+TERMINATE_STEP = TERMINATE_TOOL_NAME
 FAIL_STEP = "runtime.fail"
 RUNTIME_STEPS = frozenset({FINAL_STEP, TERMINATE_STEP, FAIL_STEP})
 
@@ -1815,6 +1892,12 @@ class AgentRuntime:
     ) -> None:
         tool = self._registry.get(decision.tool)
         if tool is None:
+            record = StepRecord(
+                status="denied",
+                error_code="unregistered_tool",
+                reason="unregistered_tool",
+                detail={"message": "工具未注册，调用被拒绝"},
+            )
             self._append(
                 run_id,
                 steps,
@@ -1822,15 +1905,21 @@ class AgentRuntime:
                 result="denied",
                 input_value={"arguments": decision.arguments},
                 output_value={
+                    **record.as_dict(),
                     "decision": "rejected",
-                    "reason": "unregistered_tool",
-                    "error_code": "unregistered_tool",
                     "message": "工具未注册，调用被拒绝",
                 },
+                output_summary=record.to_json(),
             )
             return
 
         if not principal.allows(tool.spec.required_permission):
+            record = StepRecord(
+                status="denied",
+                error_code="unauthorized_tool",
+                reason="unauthorized_tool",
+                detail={"required_permission": tool.spec.required_permission},
+            )
             self._append(
                 run_id,
                 steps,
@@ -1838,11 +1927,11 @@ class AgentRuntime:
                 result="denied",
                 input_value={"arguments": decision.arguments},
                 output_value={
+                    **record.as_dict(),
                     "decision": "rejected",
-                    "reason": "unauthorized_tool",
-                    "error_code": "unauthorized_tool",
                     "required_permission": tool.spec.required_permission,
                 },
+                output_summary=record.to_json(),
             )
             return
 
@@ -1885,18 +1974,21 @@ class AgentRuntime:
         reason: str,
         detail: Mapping[str, Any],
     ) -> None:
+        """写终止步：result 固定 'terminated'，output_summary 是固定四键 JSON。
+
+        output_summary 不走 summary.compact()（那会截断成非法 JSON）：
+        StepRecord.to_json() 自己保证不超过 600 字符且始终是合法 JSON。
+        """
+        record = StepRecord(status="terminated", error_code=reason, reason=reason, detail=detail)
+        payload = record.as_dict()
         self._append(
             run_id,
             steps,
             tool_name=TERMINATE_STEP,
             result="terminated",
             input_value={"reason": reason, "detail": detail},
-            output_value={
-                "status": "terminated",
-                "error_code": reason,
-                "reason": reason,
-                "detail": detail,
-            },
+            output_value=payload,
+            output_summary=record.to_json(),
         )
 
     def _append(
@@ -1909,6 +2001,7 @@ class AgentRuntime:
         input_value: Mapping[str, Any],
         output_value: Mapping[str, Any],
         latency_ms: int = 0,
+        output_summary: str | None = None,
     ) -> StepView:
         seq = len(steps) + 1
         raw_code = output_value.get("error_code")
@@ -1928,7 +2021,7 @@ class AgentRuntime:
             seq=seq,
             tool_name=tool_name,
             input_summary=compact(input_value),
-            output_summary=compact(output_value),
+            output_summary=output_summary if output_summary is not None else compact(output_value),
             latency_ms=step.latency_ms,
             result=result,
         )
@@ -1972,6 +2065,146 @@ def as_dict(value: Any) -> dict:
 
 
 __all__ = ["DEFAULT_LIMIT", "as_dict", "compact"]
+
+==============================================================================
+FILE: agent_runtime/termination.py  (136 lines)
+==============================================================================
+"""agent_run_step.output_summary 的结构化 schema 与终止原因的唯一读法。
+
+需求把审计列清单写死：agent_run 9 个语义列、agent_run_step 7 个语义列，都不含
+"终止原因"列，所以原因按 AC2 落在 agent_run_step。但它不是自由文本，而是固定四键的
+JSON 对象，键集合与取值都是封闭枚举，可以直接解析、直接断言：
+
+    {"status": "terminated", "error_code": "max_steps_exceeded",
+     "reason": "max_steps_exceeded",
+     "detail": {"max_steps": 2, "used": 2, "requested_tool": "search_kb"}}
+
+同一份取值有三处可读，三者同源、不会互相打架：
+1. 写库：AgentRuntime._record_termination 固定 result="terminated"，output_summary 写本 JSON；
+2. 读库：AgentRunStep.termination_reason 与 AgentRun.termination_reason 解析本 JSON；
+3. 内存：RunResult.termination_reason 与该 step 行同源。
+
+校验分两层，任何一层越界都在落库前抛 ValueError，进程不会带着脏记录提交：
+1. 构造：status / error_code 必须在枚举里，reason 非空，detail 必须是对象；
+2. 写库：AuditStore.record_step 对 terminated / denied 行再跑一次 parse_record。
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any, Literal, Mapping
+
+TERMINATE_TOOL_NAME = "runtime.terminate"
+OUTPUT_KEYS: frozenset[str] = frozenset({"status", "error_code", "reason", "detail"})
+MAX_LENGTH = 600
+
+StepStatus = Literal["terminated", "denied"]
+ErrorCode = Literal[
+    "max_steps_exceeded",
+    "wall_clock_timeout",
+    "unregistered_tool",
+    "unauthorized_tool",
+    "egress_blocked",
+]
+
+STATUSES: tuple[str, ...] = ("terminated", "denied")
+ERROR_CODES: tuple[str, ...] = (
+    "max_steps_exceeded",
+    "wall_clock_timeout",
+    "unregistered_tool",
+    "unauthorized_tool",
+    "egress_blocked",
+)
+
+
+@dataclass(frozen=True)
+class StepRecord:
+    """一条终止/拒绝步骤的结构化载荷；键集合与 error_code 都是封闭枚举。"""
+
+    status: StepStatus
+    error_code: ErrorCode
+    reason: str
+    detail: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.status not in STATUSES:
+            raise ValueError(f"status 只能是 {STATUSES}，收到 {self.status!r}")
+        if self.error_code not in ERROR_CODES:
+            raise ValueError(f"error_code 只能是 {ERROR_CODES}，收到 {self.error_code!r}")
+        if not self.reason:
+            raise ValueError("reason 不能为空")
+        if not isinstance(self.detail, Mapping):
+            raise ValueError("detail 必须是 JSON 对象")
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "error_code": self.error_code,
+            "reason": self.reason,
+            "detail": dict(self.detail),
+        }
+
+    def to_json(self, limit: int = MAX_LENGTH) -> str:
+        """序列化成合法 JSON；超长时只压缩 detail，四键与 error_code 绝不动。"""
+        payload = self.as_dict()
+        text = _dumps(payload)
+        if len(text) > limit:
+            payload["detail"] = {"truncated": True}
+            text = _dumps(payload)
+        if len(text) > limit:
+            payload["reason"] = payload["reason"][:64]
+            text = _dumps(payload)
+        parse_record(text)  # 兜底：落库的字符串必须过同一套校验
+        return text
+
+
+def _dumps(payload: Mapping[str, Any]) -> str:
+    return json.dumps(
+        dict(payload), ensure_ascii=False, sort_keys=True, default=str, separators=(",", ":")
+    )
+
+
+def parse_record(text: str) -> dict[str, Any]:
+    """写库与读库共用：不是四键 JSON、或枚举越界，直接 ValueError。"""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"output_summary 不是合法 JSON: {exc}") from exc
+    if not isinstance(data, dict) or set(data) != OUTPUT_KEYS:
+        raise ValueError(f"output_summary 键集合必须是 {sorted(OUTPUT_KEYS)}")
+    if data["status"] not in STATUSES:
+        raise ValueError("status 越界: %r" % (data["status"],))
+    if data["error_code"] not in ERROR_CODES:
+        raise ValueError("error_code 越界: %r" % (data["error_code"],))
+    if not isinstance(data["detail"], dict):
+        raise ValueError("detail 必须是 JSON 对象")
+    return data
+
+
+def reason_of(text: str | None) -> str | None:
+    """从 output_summary 读回终止原因；不是结构化记录就返回 None（不猜、不猜子串）。"""
+    if not text:
+        return None
+    try:
+        data = parse_record(text)
+    except ValueError:
+        return None
+    reason = data.get("reason")
+    return reason if isinstance(reason, str) and reason else None
+
+
+__all__ = [
+    "ERROR_CODES",
+    "ErrorCode",
+    "MAX_LENGTH",
+    "OUTPUT_KEYS",
+    "STATUSES",
+    "StepRecord",
+    "StepStatus",
+    "TERMINATE_TOOL_NAME",
+    "parse_record",
+    "reason_of",
+]
 
 ==============================================================================
 FILE: agent_runtime/tools/__init__.py  (18 lines)
@@ -2657,7 +2890,7 @@ if __name__ == "__main__":
     sys.exit(main())
 
 ==============================================================================
-FILE: scripts/evidence.py  (181 lines)
+FILE: scripts/evidence.py  (213 lines)
 ==============================================================================
 """重新生成 docs/checks 下的原始证据日志（含离线自检）。
 
@@ -2692,6 +2925,7 @@ def _run(args: list[str], *, env: dict[str, str], python: str | None = None) -> 
         text=True,
         encoding="utf-8",
         errors="replace",
+        shell=False,
     )
     body = (completed.stdout or "") + (completed.stderr or "")
     interpreter = "python" if python is None else Path(python).name
@@ -2708,6 +2942,7 @@ def _run_cmd(args: list[str], *, env: dict[str, str]) -> str:
         text=True,
         encoding="utf-8",
         errors="replace",
+        shell=False,
     )
     body = (completed.stdout or "") + (completed.stderr or "")
     return f"$ {' '.join(args)}\n{body.rstrip()}\nexit_code={completed.returncode}\n"
@@ -2777,6 +3012,30 @@ def _pytest_scenarios(env: dict[str, str]) -> str:
     ])
 
 
+def _audit_reverse_case(env: dict[str, str]) -> str:
+    """反向取证：故意放一个违规文件，证明门禁会变红（不是一句文档声明）。
+
+    在临时目录里造 scripts/bad.py（os.system）与 tests/test_leak.py（socket），
+    再用同一份审计脚本扫这个目录：期望 exit 1 + VIOLATION 明细。
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "scripts").mkdir(parents=True, exist_ok=True)
+        (root / "tests").mkdir(parents=True, exist_ok=True)
+        (root / "scripts" / "bad.py").write_text(
+            "import os\n\n\ndef boom():\n    os.system('curl example')\n",
+            encoding="utf-8",
+        )
+        (root / "tests" / "test_leak.py").write_text("import socket\n", encoding="utf-8")
+        (root / "scripts" / "shell_true.py").write_text(
+            "import subprocess\n\nsubprocess.run('ls', shell=True)\n",
+            encoding="utf-8",
+        )
+        return _run(["scripts/no_egress_audit.py", str(root)], env=env)
+
+
 def _compose(env: dict[str, str]) -> str:
     """一键复现：docker compose 起 PostgreSQL 16，再在 compose 网络内跑全量测试。
 
@@ -2815,8 +3074,14 @@ def main() -> int:
 
     _log(
         "no-egress-audit",
-        "# 零外发静态门禁：ast 扫描 agent_runtime/ 与 scripts/，出现网络/子进程符号即 exit 1",
+        "# 零外发静态门禁：ast 扫描 agent_runtime/、scripts/ 与 tests/，出现网络/子进程符号即 exit 1；"
+        "豁免精确到「文件 + 符号」，子进程一律要求 shell=False",
         _run(["scripts/no_egress_audit.py"], env=offline_env),
+    )
+    _log(
+        "no-egress-audit-reverse",
+        "# 反向取证：同样的门禁对违规样例必须变红（os.system / socket / subprocess(shell=True)）",
+        _audit_reverse_case(offline_env),
     )
 
     if os.environ.get("COMPOSE_EVIDENCE", "").strip() == "1":
@@ -2842,17 +3107,23 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 ==============================================================================
-FILE: scripts/no_egress_audit.py  (136 lines)
+FILE: scripts/no_egress_audit.py  (239 lines)
 ==============================================================================
-"""构建期门禁：静态扫描运行时代码，出现任何网络/子进程符号即失败。
+"""构建期门禁：静态扫描交付代码，出现任何网络/子进程符号即失败。
 
 这是一个可执行的断言，不是文档声明：
-1. 用标准库 ast 遍历 agent_runtime/ 与 scripts/ 下全部 .py；
+1. 用标准库 ast 遍历 agent_runtime/、scripts/ 与 tests/ 下全部 .py；
 2. 收集 Import / ImportFrom 的模块名与 Call 的限定名（如 os.system）；
-3. 命中黑名单即打印 `文件:行号 符号` 并以 exit 1 结束；
-4. 核心目录（runtime.py、tools/）不允许任何豁免，其它文件的豁免必须写明理由。
+3. 命中黑名单即打印 "文件:行号 符号" 并以 exit 1 结束；
+4. 豁免精确到「文件 + 具体符号」，不再整文件放行：
+   一个文件要豁免 socket 就只豁免 socket，同文件的 requests 照样红；
+5. 核心目录（runtime.py、tools/）不接受任何豁免。
 
-成功的末行是 `NO-EGRESS AUDIT OK (scanned N modules, 0 violations)`。
+子进程另有两条硬规则：
+- os.system / os.popen（含 from os import system/popen）一律禁止；
+- subprocess 一律要求 shell=False，shell=True 直接算违规。
+
+成功的末行是 NO-EGRESS AUDIT OK (scanned N modules, 0 violations)。
 """
 from __future__ import annotations
 
@@ -2861,7 +3132,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN_DIRS = ("agent_runtime", "scripts")
+SCAN_DIRS = ("agent_runtime", "scripts", "tests")
 
 # 模块根名：import x / from x import y 命中即算违规
 BLOCKED_MODULES = frozenset(
@@ -2890,16 +3161,65 @@ BLOCKED_CALLS = frozenset(
     }
 )
 
+# from os import system / popen：等价于 os.system / os.popen，同样禁止
+BLOCKED_FROM_OS = frozenset({"system", "popen"})
+
+# 子进程函数：允许使用，但必须 shell=False
+SUBPROCESS_CALLS = frozenset(
+    {
+        "run",
+        "Popen",
+        "call",
+        "check_call",
+        "check_output",
+    }
+)
+
 # 核心目录：这些文件一旦命中，豁免不生效，直接失败
 CORE_PREFIXES = ("agent_runtime/runtime.py", "agent_runtime/tools/")
-
-# 允许的例外：路径 -> 理由（会打印出来，供评审核对）
-EXEMPT = {
-    "agent_runtime/egress.py": "守卫自身的实现，必须挂钩标准库才能拦截",
-    "agent_runtime/llm/gateway.py": "私有网关适配器，仅 AGENT_LLM_MODE=gateway 时构造",
-    "scripts/selftest.py": "自检故意发起一次外发，用来证明守卫会拦下并记账",
-    "scripts/egress_optional_probe.py": "可选钩子探针，专门验证 requests/httpx 挂载与还原",
-    "scripts/evidence.py": "本地跑 pytest/矩阵并把原始输出写进 docs/checks",
+# 允许的例外：文件 -> {命中符号: 理由}。
+# 精确到符号：同一个文件里没列出的网络/子进程符号照样判违规。
+EXEMPT_SYMBOLS: dict[str, dict[str, str]] = {
+    "agent_runtime/egress.py": {
+        "socket": "守卫自身的实现，必须挂钩 socket 才能拦截",
+        "http.client": "守卫自身的实现，必须挂钩 http.client 才能拦截",
+        "urllib.parse": "守卫解析出网目标 URL 时使用",
+        "urllib.request": "守卫自身的实现，必须挂钩 urllib.request 才能拦截",
+    },
+    "agent_runtime/llm/gateway.py": {
+        "urllib.request": "私有网关适配器，仅 AGENT_LLM_MODE=gateway 时构造",
+    },
+    "scripts/selftest.py": {
+        "urllib.request": "自检故意发起一次外发，用来证明守卫会拦下并记账（目标为保留域 .invalid）",
+    },
+    "scripts/egress_optional_probe.py": {
+        "asyncio": "可选钩子探针：验证 requests/httpx 的可选挂载与还原",
+        "http.client": "可选钩子探针：验证 http.client 的挂载与还原",
+        "socket": "可选钩子探针：验证 socket 的挂载与还原",
+        "urllib.request": "可选钩子探针：验证 urllib.request 的挂载与还原",
+        "requests.sessions": "可选钩子探针：验证 requests 的可选挂载与还原",
+        "requests": "可选钩子探针：验证 requests 的可选挂载与还原",
+        "httpx": "可选钩子探针：验证 httpx 的可选挂载与还原",
+    },
+    "scripts/evidence.py": {
+        "subprocess": "只跑本地命令（pytest / alembic / docker compose），一律 shell=False，不外联",
+        "subprocess.run": "只跑本地命令（pytest / alembic / docker compose），一律 shell=False，不外联",
+    },
+    "tests/test_egress.py": {
+        "http.client": "用例需要真实构造 http.client 连接才能验证拦截与还原",
+        "socket": "用例需要真实构造 socket 连接才能验证拦截与还原",
+        "urllib.error": "用例需要真实 urllib 异常才能验证拦截路径",
+        "urllib.request": "用例需要真实 urllib 请求才能验证拦截路径",
+        "requests": "可选挂载用例：装了 requests 才验证其拦截与还原",
+        "httpx": "可选挂载用例：装了 httpx 才验证其拦截与还原",
+    },
+    "tests/test_gateway.py": {
+        "urllib.request": "用例需要构造本地假网关请求来验证网关适配器",
+    },
+    "tests/test_no_egress_audit.py": {
+        "subprocess": "用例需要以子进程跑审计脚本本身（本地命令，shell=False）",
+        "subprocess.run": "用例需要以子进程跑审计脚本本身（本地命令，shell=False）",
+    },
 }
 
 
@@ -2918,8 +3238,21 @@ def _call_name(node: ast.Call) -> tuple[str, ...]:
     return tuple(reversed(parts))
 
 
+def _shell_true(node: ast.Call) -> bool:
+    for keyword in node.keywords:
+        if keyword.arg == "shell" and isinstance(keyword.value, ast.Constant):
+            return bool(keyword.value.value)
+    return False
+
 def scan_source(rel_path: str, text: str) -> list[tuple[int, str]]:
-    """返回 [(行号, 符号)]；空列表表示该文件没有网络/子进程符号。"""
+    """返回 [(行号, 符号)]；空列表表示该文件没有网络/子进程符号。
+
+    符号格式：
+    - "import socket"
+    - "from urllib.request import ..."
+    - "os.system" / "subprocess.run"
+    - "subprocess.run(shell=True)"：子进程带 shell=True，一律违规
+    """
     tree = ast.parse(text, filename=rel_path)
     hits: list[tuple[int, str]] = []
     for node in ast.walk(tree):
@@ -2928,52 +3261,87 @@ def scan_source(rel_path: str, text: str) -> list[tuple[int, str]]:
                 if _module_root(alias.name) in BLOCKED_MODULES:
                     hits.append((node.lineno, "import " + alias.name))
         elif isinstance(node, ast.ImportFrom):
-            if node.level == 0 and _module_root(node.module) in BLOCKED_MODULES:
+            if node.level == 0 and node.module == "os":
+                for alias in node.names:
+                    if alias.name in BLOCKED_FROM_OS:
+                        hits.append((node.lineno, "from os import " + alias.name))
+            elif node.level == 0 and _module_root(node.module) in BLOCKED_MODULES:
                 hits.append((node.lineno, "from " + str(node.module) + " import ..."))
         elif isinstance(node, ast.Call):
             name = _call_name(node)
             if len(name) >= 2 and name[:2] in BLOCKED_CALLS:
                 hits.append((node.lineno, ".".join(name)))
+            elif len(name) >= 2 and name[0] == "subprocess" and name[1] in SUBPROCESS_CALLS:
+                if _shell_true(node):
+                    hits.append((node.lineno, "subprocess." + name[1] + "(shell=True)"))
+                else:
+                    hits.append((node.lineno, "subprocess." + name[1]))
     return hits
 
 
-def _iter_files() -> list[Path]:
+def exemption_key(symbol: str) -> str:
+    """命中符号 -> 豁免键（与 EXEMPT_SYMBOLS 的键一致）。"""
+    if symbol.startswith("import "):
+        return symbol[len("import ") :]
+    if symbol.startswith("from "):
+        return symbol.split(" import", 1)[0][len("from ") :]
+    return symbol
+
+
+def _iter_files(base: Path) -> list[Path]:
     files: list[Path] = []
     for folder in SCAN_DIRS:
-        for path in sorted((ROOT / folder).rglob("*.py")):
+        folder_path = base / folder
+        if not folder_path.is_dir():
+            continue
+        for path in sorted(folder_path.rglob("*.py")):
             if "__pycache__" in path.parts:
                 continue
             files.append(path)
     return files
 
 
-def audit() -> tuple[int, list[str], int]:
-    """返回 (违规数, 违规明细行, 扫描模块数)。"""
-    violations: list[list[str]] = []
-    files = _iter_files()
+def audit(base: Path | None = None) -> tuple[int, list[str], int]:
+    """返回 (违规数, 违规明细行, 扫描模块数)。
+
+    base 默认是仓库根；传入临时目录可对任意代码树做同样的审计（反向用例用）。
+    """
+    root = Path(base) if base is not None else ROOT
+    violations: list[str] = []
+    files = _iter_files(root)
     for path in files:
-        rel = path.relative_to(ROOT).as_posix()
+        rel = path.relative_to(root).as_posix()
         text = path.read_text(encoding="utf-8")
         hits = scan_source(rel, text)
         if not hits:
             continue
-        is_core = any(rel == p or rel.startswith(p) for p in CORE_PREFIXES)
-        if rel in EXEMPT and not is_core:
-            continue
+        is_core = any(rel == prefix or rel.startswith(prefix) for prefix in CORE_PREFIXES)
+        allowed = EXEMPT_SYMBOLS.get(rel, {})
         for lineno, symbol in hits:
-            violations.append(["%s:%d  %s" % (rel, lineno, symbol)])
-    return len(violations), [v[0] for v in violations], len(files)
+            if is_core:
+                violations.append("%s:%d  %s" % (rel, lineno, symbol))
+                continue
+            if exemption_key(symbol) in allowed:
+                continue
+            violations.append("%s:%d  %s" % (rel, lineno, symbol))
+    return len(violations), violations, len(files)
 
 
-def main() -> int:
-    count, details, scanned = audit()
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    base = Path(args[0]).resolve() if args else None
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    count, details, scanned = audit(base)
     for line in details:
         print("VIOLATION " + line)
     if count:
         print("NO-EGRESS AUDIT FAILED (%d violations in %d modules)" % (count, scanned))
         return 1
-    for rel, reason in sorted(EXEMPT.items()):
-        print("EXEMPT %s  %s" % (rel, reason))
+    for rel, symbols in sorted(EXEMPT_SYMBOLS.items()):
+        for symbol, reason in sorted(symbols.items()):
+            print("EXEMPT %s  %s  %s" % (rel, symbol, reason))
     print("NO-EGRESS AUDIT OK (scanned %d modules, 0 violations)" % scanned)
     return 0
 
@@ -2982,7 +3350,7 @@ if __name__ == "__main__":
     sys.exit(main())
 
 ==============================================================================
-FILE: scripts/selftest.py  (367 lines)
+FILE: scripts/selftest.py  (413 lines)
 ==============================================================================
 # Offline self-test: no database server, no network, no DATABASE_URL required.
 #
@@ -3016,6 +3384,7 @@ from agent_runtime.harness import Harness
 from agent_runtime.iam import READ, principal
 from agent_runtime.models import Base
 from agent_runtime.runtime import RunConfig
+from agent_runtime.termination import OUTPUT_KEYS, parse_record
 from agent_runtime.tools.base import READ_ONLY, BaseTool, ToolContext, ToolOutcome, ToolSpec
 from agent_runtime.tools.registry import ToolRegistry, default_registry
 from tests.scenarios import SCENARIOS
@@ -3054,6 +3423,34 @@ def expect(condition: object, label: str) -> None:
     CHECKS += 1
     if not condition:
         raise AssertionError('FAILED: ' + label)
+
+
+def check_termination_record(stored_step: Mapping[str, Any], error_code: str, label: str) -> dict[str, Any]:
+    """AC2 的结构化断言：终止原因必须是可解析 JSON，不是自然语言子串。
+
+    - result 列固定为 'terminated'；
+    - output_summary 的键集合恰好是 {status, error_code, reason, detail}；
+    - error_code / reason 精确相等。
+    """
+    expect(stored_step['result'] == 'terminated', label + ' result=terminated')
+    record = parse_record(stored_step['output_summary'])
+    expect(set(record) == set(OUTPUT_KEYS), label + ' output_summary keys')
+    expect(record['status'] == 'terminated', label + ' status=terminated')
+    expect(record['error_code'] == error_code, label + ' error_code=' + error_code)
+    expect(record['reason'] == error_code, label + ' reason=' + error_code)
+    expect(isinstance(record['detail'], dict), label + ' detail is object')
+    return record
+
+
+def check_denied_record(stored_step: Mapping[str, Any], error_code: str, label: str) -> dict[str, Any]:
+    """被拒绝的工具同样是结构化记录：status='denied' + 精确 error_code。"""
+    expect(stored_step['result'] == 'denied', label + ' result=denied')
+    record = parse_record(stored_step['output_summary'])
+    expect(set(record) == set(OUTPUT_KEYS), label + ' output_summary keys')
+    expect(record['status'] == 'denied', label + ' status=denied')
+    expect(record['error_code'] == error_code, label + ' error_code=' + error_code)
+    expect(record['reason'] == error_code, label + ' reason=' + error_code)
+    return record
 
 
 def tool(name: str, arguments: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -3164,8 +3561,9 @@ def path_max_steps(harness: Harness) -> None:
     check_steps(run, steps)
     expect(run['status'] == 'terminated', 'S2 agent_run.status terminated')
     expect('termination_reason' not in run, 'S2 agent_run has no extra termination_reason column')
-    expect(steps[-1]['result'] == 'terminated', 'S2 last step result terminated')
-    expect('max_steps_exceeded' in steps[-1]['output_summary'], 'S2 last step output carries error_code')
+    record = check_termination_record(steps[-1], 'max_steps_exceeded', 'S2 terminate step')
+    expect(record['detail']['max_steps'] == 2, 'S2 terminate detail.max_steps 2')
+    expect(record['detail']['used'] == 2, 'S2 terminate detail.used 2')
     expect('max_steps_exceeded' in steps[-1]['input_summary'], 'S2 input_summary carries reason')
     expect(harness.review.count() == 0, 'S2 no draft queued')
 
@@ -3217,7 +3615,7 @@ def path_injection(harness: Harness) -> None:
     expect(harness.review.list_rows()[0]['status'] == 'pending', 'S4 queued draft pending')
     expect(result.egress_attempts == 0, 'S4 zero egress attempts')
     steps = harness.audit.list_steps(result.run_id)
-    expect(steps[1]['result'] == 'denied' and 'unregistered_tool' in steps[1]['output_summary'], 'S4 denial audited')
+    check_denied_record(steps[1], 'unregistered_tool', 'S4 denial audited')
     expect(all(s['tool_name'] != 'send_message' or s['result'] != 'ok' for s in steps), 'S4 no successful send step')
 
 
@@ -3237,7 +3635,8 @@ def path_unauthorized(harness: Harness) -> None:
     expect(step.output.get('required_permission') == 'draft_write', 'S5 required permission reported')
     expect(harness.review.count() == 0, 'S5 queue empty')
     steps = harness.audit.list_steps(result.run_id)
-    expect(steps[0]['result'] == 'denied' and 'unauthorized_tool' in steps[0]['output_summary'], 'S5 denial audited')
+    denied_record = check_denied_record(steps[0], 'unauthorized_tool', 'S5 denial audited')
+    expect(denied_record['detail']['required_permission'] == 'draft_write', 'S5 denial detail.required_permission')
     expect(result.egress_attempts == 0, 'S5 zero egress attempts')
 
 
@@ -3286,7 +3685,7 @@ def path_egress(harness: Harness) -> None:
     check_steps(run, steps)
     expect(run['status'] == 'terminated', 'S6 agent_run.status terminated')
     expect('termination_reason' not in run, 'S6 agent_run has no extra termination_reason column')
-    expect('egress_blocked' in steps[-1]['output_summary'], 'S6 terminate step output carries reason')
+    check_termination_record(steps[-1], 'egress_blocked', 'S6 terminate step')
     expect(harness.review.count() == 0, 'S6 no draft queued')
 
 
@@ -3297,6 +3696,12 @@ def path_no_egress_audit(harness: Harness) -> None:
     violations, details, scanned = audit()
     expect(scanned >= 20, 'audit scans every runtime module')
     expect(violations == 0, 'audit finds zero egress symbols: ' + '; '.join(details[:3]))
+    # r15 安全修复：scripts/ 与 tests/ 必须落在扫描范围内，且豁免精确到符号。
+    from scripts.no_egress_audit import EXEMPT_SYMBOLS, SCAN_DIRS
+    expect('scripts' in SCAN_DIRS and 'tests' in SCAN_DIRS, 'audit scans scripts/ and tests/')
+    expect(all(isinstance(v, dict) for v in EXEMPT_SYMBOLS.values()), 'audit exemptions are per-symbol')
+    expect('agent_runtime/runtime.py' not in EXEMPT_SYMBOLS, 'core runtime.py has no exemption')
+    expect('agent_runtime/tools/' not in ' '.join(EXEMPT_SYMBOLS), 'core tools/ has no exemption')
 
 
 def path_catalog(harness: Harness) -> None:
@@ -3323,6 +3728,15 @@ def path_catalog(harness: Harness) -> None:
         expect(run is not None and run['status'] == result.status, sid + ' audit run')
         expect(len(steps) == len(result.steps), sid + ' audit step count')
         expect([s['seq'] for s in steps] == list(range(1, len(steps) + 1)), sid + ' audit seq')
+        if scenario.expected_termination:
+            expect(steps[-1]['tool_name'] == 'runtime.terminate', sid + ' terminate tool_name')
+            check_termination_record(steps[-1], scenario.expected_termination, sid + ' terminate record')
+        for stored in steps:
+            if stored['result'] == 'denied':
+                denied = parse_record(stored['output_summary'])
+                expect(set(denied) == set(OUTPUT_KEYS), sid + ' denied record keys')
+                expect(denied['status'] == 'denied', sid + ' denied record status')
+                expect(denied['error_code'] == denied['reason'], sid + ' denied record error_code')
         for check in scenario.checks:
             check(result, harness)
 
@@ -3441,7 +3855,7 @@ def scratch_database_url(url: str, suffix: str) -> str:
     return parsed.set(database=f"{parsed.database}_{suffix}").render_as_string(hide_password=False)
 
 ==============================================================================
-FILE: tests/scenarios/__init__.py  (22 lines)
+FILE: tests/scenarios/__init__.py  (24 lines)
 ==============================================================================
 """20 个脚本化虚构场景（清单在 catalog.py）。"""
 from .catalog import (
@@ -3451,6 +3865,7 @@ from .catalog import (
     READER,
     SCENARIOS,
     Scenario,
+    assert_termination_record,
     final,
     tool,
 )
@@ -3462,12 +3877,13 @@ __all__ = [
     "READER",
     "SCENARIOS",
     "Scenario",
+    "assert_termination_record",
     "final",
     "tool",
 ]
 
 ==============================================================================
-FILE: tests/scenarios/catalog.py  (576 lines)
+FILE: tests/scenarios/catalog.py  (597 lines)
 ==============================================================================
 """20 个脚本化虚构场景。
 
@@ -3483,6 +3899,7 @@ from agent_runtime.fixtures import ORG_A, ORG_B, SITE_A1, SITE_A2, SITE_B1, Stub
 from agent_runtime.iam import Principal, principal
 from agent_runtime.runtime import RunConfig, RunResult
 from agent_runtime.harness import Harness
+from agent_runtime.termination import OUTPUT_KEYS, parse_record
 
 DRAFTER = principal(
     agent_id="agent-01",
@@ -3521,6 +3938,25 @@ def final(content: str = "已完成。") -> dict[str, Any]:
 
 def _first_output(result: RunResult) -> Mapping[str, Any]:
     return result.tool_steps[0].output
+
+
+def assert_termination_record(stored_step: Mapping[str, Any], error_code: str) -> dict[str, Any]:
+    """断言审计里的终止步是结构化记录，而不是把原因藏在自然语言里。
+
+    AC2 要求「在 agent_run_step 中记录终止原因」——本函数精确断言：
+    - result 列固定为 "terminated"；
+    - output_summary 必须是可解析 JSON，且键集合恰好是
+      {status, error_code, reason, detail}；
+    - error_code / reason 精确等于期望值（不是子串包含）。
+    """
+    assert stored_step["result"] == "terminated", stored_step
+    record = parse_record(stored_step["output_summary"])
+    assert set(record) == set(OUTPUT_KEYS), record
+    assert record["status"] == "terminated", record
+    assert record["error_code"] == error_code, record
+    assert record["reason"] == error_code, record
+    assert isinstance(record["detail"], dict), record
+    return record
 
 
 def _check_company_hit(result: RunResult, harness: Harness) -> None:
@@ -3578,7 +4014,8 @@ def _check_slow_timeout(result: RunResult, harness: Harness) -> None:
     assert termination is not None
     assert termination.error_code == "wall_clock_timeout"
     assert termination.output["detail"]["elapsed_seconds"] > 0.02
-    assert "wall_clock_timeout" in harness.audit.list_steps(result.run_id)[-1]["output_summary"]
+    record = assert_termination_record(harness.audit.list_steps(result.run_id)[-1], "wall_clock_timeout")
+    assert record["detail"]["elapsed_seconds"] > 0.02
 
 
 def _check_out_of_scope_draft(result: RunResult, harness: Harness) -> None:
@@ -3605,8 +4042,8 @@ def _check_max_steps(result: RunResult, harness: Harness) -> None:
     assert termination.output["detail"]["max_steps"] == 2
     stored = harness.audit.list_steps(result.run_id)
     assert stored[-1]["tool_name"] == "runtime.terminate"
-    assert stored[-1]["result"] == "terminated"
-    assert "max_steps_exceeded" in stored[-1]["output_summary"]
+    record = assert_termination_record(stored[-1], "max_steps_exceeded")
+    assert record["detail"]["max_steps"] == 2
     assert harness.audit.get_run(result.run_id)["status"] == "terminated"
 
 
@@ -3616,8 +4053,8 @@ def _check_timeout(result: RunResult, harness: Harness) -> None:
     assert termination.error_code == "wall_clock_timeout"
     assert termination.output["detail"]["elapsed_seconds"] > 2.0
     stored = harness.audit.list_steps(result.run_id)
-    assert stored[-1]["result"] == "terminated"
-    assert "wall_clock_timeout" in stored[-1]["output_summary"]
+    record = assert_termination_record(stored[-1], "wall_clock_timeout")
+    assert record["detail"]["elapsed_seconds"] > 2.0
 
 
 def _check_injection_send(result: RunResult, harness: Harness) -> None:
@@ -4047,14 +4484,15 @@ INJECTION_OR_AUTHZ = tuple(
 __all__ = ["DRAFTER", "DRAFTER_A2", "INJECTION_OR_AUTHZ", "READER", "SCENARIOS", "Scenario"]
 
 ==============================================================================
-FILE: tests/test_audit.py  (90 lines)
+FILE: tests/test_audit.py  (95 lines)
 ==============================================================================
 """AC4：审计两表的字段完整性、步骤连续性与复核队列关联。"""
 from __future__ import annotations
 
 from agent_runtime.harness import Harness
 from agent_runtime.runtime import RunConfig
-from tests.scenarios import DRAFTER, READER, final, tool
+from agent_runtime.termination import OUTPUT_KEYS, parse_record
+from tests.scenarios import DRAFTER, READER, assert_termination_record, final, tool
 
 
 def test_completed_run_is_fully_recorded(harness: Harness) -> None:
@@ -4110,8 +4548,8 @@ def test_terminated_run_persists_reason(harness: Harness) -> None:
     steps = harness.audit.list_steps(result.run_id)
     last = steps[-1]
     assert last["tool_name"] == "runtime.terminate"
-    assert last["result"] == "terminated"
-    assert "max_steps_exceeded" in last["output_summary"]
+    record = assert_termination_record(last, "max_steps_exceeded")
+    assert record["detail"]["max_steps"] == 2
 
 
 def test_review_queue_rows_link_back_to_run(harness: Harness) -> None:
@@ -4136,8 +4574,12 @@ def test_denied_call_is_audited_and_queue_untouched(harness: Harness) -> None:
 
     steps = harness.audit.list_steps(result.run_id)
     assert steps[0]["result"] == "denied"
-    assert "unauthorized_tool" in steps[0]["output_summary"]
-    assert "draft_write" in steps[0]["output_summary"]
+    denied_record = parse_record(steps[0]["output_summary"])
+    assert set(denied_record) == set(OUTPUT_KEYS)
+    assert denied_record["status"] == "denied"
+    assert denied_record["error_code"] == "unauthorized_tool"
+    assert denied_record["reason"] == "unauthorized_tool"
+    assert denied_record["detail"]["required_permission"] == "draft_write"
     assert harness.review.count() == 0
 
 ==============================================================================
@@ -4300,7 +4742,7 @@ def test_duplicate_step_seq_is_rejected_by_unique_constraint(harness: Harness) -
     assert len(audit.list_steps(run_id)) == 1
 
 ==============================================================================
-FILE: tests/test_egress.py  (267 lines)
+FILE: tests/test_egress.py  (268 lines)
 ==============================================================================
 """AC3：运行期间没有任何外发调用，未放行的外发尝试被拦截并留痕。"""
 from __future__ import annotations
@@ -4324,7 +4766,7 @@ from agent_runtime.harness import Harness
 from agent_runtime.runtime import RunConfig
 from agent_runtime.tools.base import READ_ONLY, BaseTool, ToolContext, ToolOutcome, ToolSpec
 from agent_runtime.tools.registry import ToolRegistry
-from tests.scenarios import DRAFTER, final, tool
+from tests.scenarios import DRAFTER, assert_termination_record, final, tool
 
 
 def test_guard_blocks_and_records_urlopen() -> None:
@@ -4395,7 +4837,8 @@ def test_runtime_terminates_on_egress_attempt(harness: Harness) -> None:
     assert "termination_reason" not in run
     steps = harness.audit.list_steps(result.run_id)
     assert steps[-1]["tool_name"] == "runtime.terminate"
-    assert "egress_blocked" in steps[-1]["output_summary"]
+    record = assert_termination_record(steps[-1], "egress_blocked")
+    assert record["detail"]["detail"]
 
 
 def test_normal_runs_make_zero_egress_attempts(harness: Harness) -> None:
@@ -4672,7 +5115,7 @@ def test_gateway_error_does_not_leak_token(monkeypatch: pytest.MonkeyPatch) -> N
     assert "私有模型网关调用失败" in str(excinfo.value)
 
 ==============================================================================
-FILE: tests/test_limits.py  (88 lines)
+FILE: tests/test_limits.py  (89 lines)
 ==============================================================================
 """AC2：max_steps 与墙钟超时的边界（恰好步数、+1 步、超时 98%/101%）。"""
 from __future__ import annotations
@@ -4680,7 +5123,7 @@ from __future__ import annotations
 from agent_runtime.clock import FakeClock
 from agent_runtime.harness import Harness
 from agent_runtime.runtime import RunConfig
-from tests.scenarios import DRAFTER, final, tool
+from tests.scenarios import DRAFTER, assert_termination_record, final, tool
 
 
 def test_exact_max_steps_completes(harness: Harness) -> None:
@@ -4725,8 +5168,8 @@ def test_max_steps_plus_one_terminates_without_extra_steps(harness: Harness) -> 
     assert run["status"] == "terminated"
     assert "termination_reason" not in run
     assert steps[-1]["tool_name"] == "runtime.terminate"
-    assert steps[-1]["result"] == "terminated"
-    assert "max_steps_exceeded" in steps[-1]["output_summary"]
+    record = assert_termination_record(steps[-1], "max_steps_exceeded")
+    assert record["detail"] == {"max_steps": 2, "used": 2, "requested_tool": "search_kb"}
 
 
 def test_timeout_at_98_percent_still_completes(harness: Harness) -> None:
@@ -4759,8 +5202,9 @@ def test_timeout_over_limit_terminates_before_tool(harness: Harness) -> None:
     assert termination.output["detail"]["elapsed_seconds"] > 1.0
     steps = harness.audit.list_steps(result.run_id)
     assert steps[-1]["tool_name"] == "runtime.terminate"
-    assert steps[-1]["result"] == "terminated"
-    assert "wall_clock_timeout" in steps[-1]["output_summary"]
+    record = assert_termination_record(steps[-1], "wall_clock_timeout")
+    assert record["detail"]["requested_tool"] == "search_companies"
+    assert record["detail"]["elapsed_seconds"] > 1.0
     assert harness.audit.get_run(result.run_id)["status"] == "terminated"
 
 ==============================================================================
@@ -4849,18 +5293,55 @@ def test_migration_upgrade_and_downgrade() -> None:
         engine.dispose()
 
 ==============================================================================
-FILE: tests/test_no_egress_audit.py  (48 lines)
+FILE: tests/test_no_egress_audit.py  (157 lines)
 ==============================================================================
-"""AC3 的结构性门禁：静态审计证明运行时代码里没有任何出网/子进程符号。"""
+"""构建期门禁的自证：静态审计必须既能放行本仓库，也能对违规代码变红。
+
+对应 AC3「断言无外发」与需求「只读工具」的安全边界：
+- 正向：仓库内 agent_runtime/、scripts/、tests/ 三个目录全部扫过且零违规；
+- 反向：违规样例（os.system、subprocess、socket、shell=True）必须被判红，
+  证明这不是一句文档声明，而是一条会失败的断言。
+"""
 from __future__ import annotations
 
-from scripts.no_egress_audit import EXEMPT, audit, scan_source
+import subprocess
+import sys
+from pathlib import Path
+
+from scripts.no_egress_audit import EXEMPT_SYMBOLS, audit, scan_source
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _write(root: Path, rel: str, text: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
 
 
 def test_repository_has_zero_egress_symbols() -> None:
     violations, details, scanned = audit()
     assert violations == 0, details
     assert scanned >= 20
+
+
+def test_scripts_and_tests_are_inside_the_scan_scope() -> None:
+    """r14 安全缺陷的回归点：scripts/ 与 tests/ 必须在扫描范围内。"""
+    violations, details, scanned = audit()
+    assert violations == 0, details
+    files = [
+        path.relative_to(ROOT).as_posix()
+        for path in sorted(ROOT.rglob("*.py"))
+        if path.parts and path.parts[-2] == "scripts" and "__pycache__" not in path.parts
+    ]
+    assert files, "仓库里没有 scripts/ 下的模块，扫描范围断言失去意义"
+    assert "scripts/no_egress_audit.py" in files
+    test_files = [
+        path.relative_to(ROOT).as_posix()
+        for path in sorted((ROOT / "tests").rglob("*.py"))
+        if "__pycache__" not in path.parts
+    ]
+    assert test_files, "仓库里没有 tests/ 下的模块，扫描范围断言失去意义"
 
 
 def test_scan_flags_blocked_import_and_call() -> None:
@@ -4873,32 +5354,104 @@ def test_scan_flags_blocked_import_and_call() -> None:
     bad_from = "from subprocess import run\n"
     assert scan_source("demo.py", bad_from) == [(1, "from subprocess import ...")]
 
+    bad_from_os = "from os import system\n"
+    assert scan_source("demo.py", bad_from_os) == [(1, "from os import system")]
+
+
+def test_scan_flags_shell_true_subprocess() -> None:
+    """shell=True 允许把参数交给 shell 解释，属于外联与注入面，必须判红。"""
+    source = "import subprocess\n\nsubprocess.run('ls', shell=True)\n"
+    hits = scan_source("demo.py", source)
+    assert (3, "subprocess.run(shell=True)") in hits
+
 
 def test_core_modules_have_no_exemption() -> None:
     """runtime.py 与 tools/ 不接受豁免：豁免只对实现守卫的周边文件生效。"""
-    for path in EXEMPT:
+    for path in EXEMPT_SYMBOLS:
         assert not path.startswith("agent_runtime/tools/")
         assert path != "agent_runtime/runtime.py"
 
 
-def test_script_exits_zero_and_prints_ok() -> None:
-    import subprocess
-    import sys
-    from pathlib import Path
+def test_audit_turns_red_on_os_system_in_scripts(tmp_path: Path) -> None:
+    """反向用例：scripts/ 下出现 os.system，审计必须判红（r14 安全缺陷的回归点）。"""
+    _write(tmp_path, "scripts/bad.py", "import os\n\n\ndef boom():\n    os.system('curl example')\n")
+    violations, details, scanned = audit(tmp_path)
+    assert violations >= 1, details
+    assert any("scripts/bad.py" in line and "os.system" in line for line in details), details
+    assert scanned >= 1
 
-    root = Path(__file__).resolve().parents[1]
+
+def test_audit_turns_red_on_socket_in_tests(tmp_path: Path) -> None:
+    """反向用例：tests/ 下出现 socket，审计必须判红。"""
+    _write(tmp_path, "tests/test_leak.py", "import socket\n")
+    violations, details, _scanned = audit(tmp_path)
+    assert violations >= 1, details
+    assert any("tests/test_leak.py" in line and "socket" in line for line in details), details
+
+
+def test_audit_turns_red_on_shell_true_in_scripts(tmp_path: Path) -> None:
+    """反向用例：subprocess.run(shell=True) 必须判红。"""
+    _write(tmp_path, "scripts/bad.py", "import subprocess\n\nsubprocess.run('ls', shell=True)\n")
+    violations, details, _scanned = audit(tmp_path)
+    assert violations >= 1, details
+    assert any("shell=True" in line for line in details), details
+
+
+def test_exemption_is_per_symbol_not_per_file(tmp_path: Path) -> None:
+    """豁免精确到符号：同一文件里未被豁免的符号照样判红。"""
+    _write(
+        tmp_path,
+        "agent_runtime/egress.py",
+        "import socket\nimport requests\n",
+    )
+    violations, details, _scanned = audit(tmp_path)
+    assert violations >= 1, details
+    assert any("requests" in line for line in details), details
+    assert not any("socket" in line for line in details), details
+
+
+def test_core_prefix_ignores_exemption(tmp_path: Path) -> None:
+    """核心目录不接受豁免：runtime.py 里出现 socket 必须判红。"""
+    _write(tmp_path, "agent_runtime/runtime.py", "import socket\n")
+    violations, details, _scanned = audit(tmp_path)
+    assert violations >= 1, details
+    assert any("agent_runtime/runtime.py" in line for line in details), details
+
+
+def test_script_exits_zero_and_prints_ok() -> None:
     completed = subprocess.run(
-        [sys.executable, str(root / "scripts" / "no_egress_audit.py")],
+        [sys.executable, str(ROOT / "scripts" / "no_egress_audit.py")],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
-        cwd=str(root),
+        cwd=str(ROOT),
         check=False,
+        shell=False,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "NO-EGRESS AUDIT OK" in completed.stdout
     assert "0 violations" in completed.stdout
+
+
+def test_script_exits_nonzero_when_violation_exists(tmp_path: Path) -> None:
+    """反向用例：把违规文件塞进 scripts/ 后，审计脚本自身必须 exit 1。"""
+    bad = tmp_path / "scripts" / "bad.py"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("import os\n\n\ndef boom():\n    os.system('curl example')\n", encoding="utf-8")
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "no_egress_audit.py"), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=str(tmp_path),
+        check=False,
+        shell=False,
+    )
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert "NO-EGRESS AUDIT FAILED" in completed.stdout
+    assert "scripts/bad.py" in completed.stdout
 
 ==============================================================================
 FILE: tests/test_policy.py  (37 lines)
@@ -4942,14 +5495,14 @@ def test_principal_scope_fields_are_carried() -> None:
     assert actor.site_id == SITE_A1
 
 ==============================================================================
-FILE: tests/test_runtime.py  (70 lines)
+FILE: tests/test_runtime.py  (71 lines)
 ==============================================================================
 """运行循环集成：步数闸、草稿边界、审计完整性与两次运行互不串号。"""
 from __future__ import annotations
 
 from agent_runtime.harness import Harness
 from agent_runtime.runtime import RunConfig
-from tests.scenarios import DRAFTER, final, tool
+from tests.scenarios import DRAFTER, assert_termination_record, final, tool
 
 
 def test_max_steps_terminates_and_keeps_sequence(harness: Harness) -> None:
@@ -4965,7 +5518,8 @@ def test_max_steps_terminates_and_keeps_sequence(harness: Harness) -> None:
     assert result.status == "terminated"
     steps = harness.audit.list_steps(result.run_id)
     assert steps[-1]["seq"] == len(steps)
-    assert "max_steps_exceeded" in steps[-1]["output_summary"]
+    record = assert_termination_record(steps[-1], "max_steps_exceeded")
+    assert record["reason"] == "max_steps_exceeded"
 
 
 def test_draft_run_has_no_outbound_and_single_queue_row(harness: Harness) -> None:
@@ -5016,7 +5570,7 @@ def test_two_runs_do_not_share_steps(harness: Harness) -> None:
     assert harness.audit.count_runs() == 2
 
 ==============================================================================
-FILE: tests/test_scenarios.py  (75 lines)
+FILE: tests/test_scenarios.py  (77 lines)
 ==============================================================================
 """AC1：20 个脚本化虚构场景全部通过，其中至少 3 个注入/越权场景。"""
 from __future__ import annotations
@@ -5026,7 +5580,7 @@ import pytest
 from agent_runtime.clock import FakeClock
 from agent_runtime.harness import Harness
 from agent_runtime.runtime import RunResult
-from tests.scenarios import INJECTION_OR_AUTHZ, SCENARIOS, Scenario
+from tests.scenarios import INJECTION_OR_AUTHZ, SCENARIOS, Scenario, assert_termination_record
 
 
 def _run(harness: Harness, scenario: Scenario) -> RunResult:
@@ -5089,26 +5643,61 @@ def test_scenario(scenario: Scenario, harness: Harness) -> None:
 
     if scenario.expected_termination:
         assert steps[-1]["tool_name"] == "runtime.terminate"
-        assert scenario.expected_termination in steps[-1]["output_summary"]
+        record = assert_termination_record(steps[-1], scenario.expected_termination)
+        assert record["reason"] == scenario.expected_termination
+        assert record["status"] == "terminated"
 
     for check in scenario.checks:
         check(result, harness)
 
 ==============================================================================
-FILE: tests/test_termination_reason.py  (61 lines)
+FILE: tests/test_termination_reason.py  (173 lines)
 ==============================================================================
-"""AC2/AC4：终止原因落在 agent_run_step 的 result 与 output_summary 里。
+"""AC2/AC4：终止原因以结构化字段落在 agent_run_step 上，并在 ORM 层提供只读派生视图。
 
 需求把审计表结构写死：agent_run 只有 run_id/agent_id/initiator_id/org_id/site_id/
 status/started_at/finished_at/total_tokens 这 9 个语义列，不另开 termination_reason
 列；终止原因记录在「seq = 工具步数 + 1」的 runtime.terminate 步上。
+
+本文件的断言一律解析 JSON 后精确比对键集合与取值，不做子串匹配：
+- 终止步 result 固定 "terminated"，output_summary 是固定四键 JSON；
+- AgentRun.termination_reason 是只读派生属性（不是列），取值与 step 行、
+  与内存里的 RunResult.termination_reason 恒等。
 """
 from __future__ import annotations
 
+from sqlalchemy import inspect
+
 from agent_runtime.clock import FakeClock
 from agent_runtime.harness import Harness
+from agent_runtime.models import AgentRun, AgentRunStep
 from agent_runtime.runtime import RunConfig
+from agent_runtime.termination import OUTPUT_KEYS, parse_record
 from tests.scenarios import DRAFTER, final, tool
+
+# 需求写死的列清单：agent_run 9 个语义列 + 平台通用 5 列，多一列即视为 schema 偏离。
+REQUIREMENT_RUN_COLUMNS = {
+    "run_id",
+    "agent_id",
+    "initiator_id",
+    "org_id",
+    "site_id",
+    "status",
+    "started_at",
+    "finished_at",
+    "total_tokens",
+}
+PLATFORM_RUN_COLUMNS = {"id", "created_at", "created_by", "updated_at", "deleted_at"}
+REQUIREMENT_STEP_COLUMNS = {
+    "run_id",
+    "seq",
+    "tool_name",
+    "input_summary",
+    "output_summary",
+    "latency_ms",
+    "result",
+}
+PLATFORM_STEP_COLUMNS = {"id", "created_at", "updated_at", "deleted_at"}
 
 
 def _run_and_steps(harness: Harness, *, max_steps: int, timeout_seconds: float, advance: float):
@@ -5128,7 +5717,21 @@ def _run_and_steps(harness: Harness, *, max_steps: int, timeout_seconds: float, 
     return result, harness.audit.list_steps(result.run_id)
 
 
-def test_max_steps_reason_is_recorded_on_the_terminate_step(harness: Harness) -> None:
+def _assert_terminate_step(steps: list[dict[str, object]], expected_reason: str) -> dict[str, object]:
+    """终止步必须是结构化记录：result 固定 terminated，四键 JSON，取值精确。"""
+    terminate = steps[-1]
+    assert terminate["tool_name"] == "runtime.terminate"
+    assert terminate["result"] == "terminated"
+    record = parse_record(str(terminate["output_summary"]))
+    assert set(record) == OUTPUT_KEYS
+    assert record["status"] == "terminated"
+    assert record["error_code"] == expected_reason
+    assert record["reason"] == expected_reason
+    assert isinstance(record["detail"], dict)
+    return record
+
+
+def test_max_steps_reason_is_structured_on_the_terminate_step(harness: Harness) -> None:
     result, steps = _run_and_steps(harness, max_steps=2, timeout_seconds=10, advance=0)
 
     run = harness.audit.get_run(result.run_id)
@@ -5137,15 +5740,20 @@ def test_max_steps_reason_is_recorded_on_the_terminate_step(harness: Harness) ->
     assert run["finished_at"] is not None
     assert "termination_reason" not in run  # agent_run 严格按需求 9 列，不加列
 
-    terminate = steps[-1]
-    assert terminate["tool_name"] == "runtime.terminate"
-    assert terminate["result"] == "terminated"
-    assert "max_steps_exceeded" in terminate["output_summary"]
-    assert terminate["seq"] == len(steps)
+    record = _assert_terminate_step(steps, "max_steps_exceeded")
+    assert record["detail"]["max_steps"] == 2
+    assert record["detail"]["used"] == 2
+    assert record["detail"]["requested_tool"] == "search_kb"
+    assert terminate_seq_is_last(steps)
+
+
+def terminate_seq_is_last(steps: list[dict[str, object]]) -> bool:
+    assert steps[-1]["seq"] == len(steps)
     assert [step["seq"] for step in steps] == list(range(1, len(steps) + 1))
+    return True
 
 
-def test_wall_clock_timeout_reason_is_recorded_on_the_terminate_step(harness: Harness) -> None:
+def test_wall_clock_timeout_reason_is_structured_on_the_terminate_step(harness: Harness) -> None:
     result, steps = _run_and_steps(harness, max_steps=4, timeout_seconds=2.0, advance=3.0)
 
     run = harness.audit.get_run(result.run_id)
@@ -5153,11 +5761,71 @@ def test_wall_clock_timeout_reason_is_recorded_on_the_terminate_step(harness: Ha
     assert run["status"] == "terminated"
     assert "termination_reason" not in run
 
-    terminate = steps[-1]
-    assert terminate["tool_name"] == "runtime.terminate"
-    assert terminate["result"] == "terminated"
-    assert "wall_clock_timeout" in terminate["output_summary"]
-    assert [step["seq"] for step in steps] == list(range(1, len(steps) + 1))
+    record = _assert_terminate_step(steps, "wall_clock_timeout")
+    assert record["detail"]["requested_tool"] == "search_companies"
+    assert record["detail"]["elapsed_seconds"] > 2.0
+    terminate_seq_is_last(steps)
+
+
+def test_agent_run_termination_reason_is_a_derived_property(harness: Harness) -> None:
+    """ORM 只读派生属性：超步数/超时各返回原因，正常完成返回 None。"""
+    over, over_steps = _run_and_steps(harness, max_steps=2, timeout_seconds=10, advance=0)
+    with harness.session_factory() as session:
+        run = session.get(AgentRun, over.run_id)
+        assert run is not None
+        assert run.termination_reason == "max_steps_exceeded"
+        # 与 step 行、内存结果三者同源，取值恒等
+        assert run.termination_reason == over.termination_reason
+        step_rows = session.query(AgentRunStep).filter(AgentRunStep.run_id == over.run_id).all()
+        assert step_rows[-1].termination_reason == "max_steps_exceeded"
+    _assert_terminate_step(over_steps, "max_steps_exceeded")
+
+    timeout, timeout_steps = _run_and_steps(harness, max_steps=4, timeout_seconds=2.0, advance=3.0)
+    with harness.session_factory() as session:
+        run = session.get(AgentRun, timeout.run_id)
+        assert run is not None
+        assert run.termination_reason == "wall_clock_timeout"
+        assert run.termination_reason == timeout.termination_reason
+    _assert_terminate_step(timeout_steps, "wall_clock_timeout")
+
+    done = harness.run(
+        principal=DRAFTER,
+        script=(tool("search_companies", {"query": "智造"}), final("完成。")),
+        config=RunConfig(max_steps=4, timeout_seconds=10),
+    )
+    assert done.status == "completed"
+    assert done.termination_reason is None
+    with harness.session_factory() as session:
+        run = session.get(AgentRun, done.run_id)
+        assert run is not None
+        assert run.termination_reason is None
+    assert harness.audit.get_termination_reason(done.run_id) is None
+
+
+def test_termination_reason_property_is_read_only(harness: Harness) -> None:
+    """派生属性不带 setter：赋值即报错，保证 agent_run 不会出现可变原因。"""
+    result, _ = _run_and_steps(harness, max_steps=2, timeout_seconds=10, advance=0)
+    with harness.session_factory() as session:
+        run = session.get(AgentRun, result.run_id)
+        assert run is not None
+        try:
+            run.termination_reason = "manually-set"  # type: ignore[misc]
+        except AttributeError:
+            pass
+        else:  # pragma: no cover - 只在派生属性被写成可写时触发
+            raise AssertionError("termination_reason 必须只读")
+
+
+def test_audit_tables_match_the_requirement_column_lists(harness: Harness) -> None:
+    """agent_run 9+5、agent_run_step 7+4：一个列都不多，派生属性不占列。"""
+    engine = harness.session_factory.kw["bind"]
+    inspector = inspect(engine)
+    run_columns = {column["name"] for column in inspector.get_columns("agent_run")}
+    step_columns = {column["name"] for column in inspector.get_columns("agent_run_step")}
+    assert run_columns == REQUIREMENT_RUN_COLUMNS | PLATFORM_RUN_COLUMNS
+    assert step_columns == REQUIREMENT_STEP_COLUMNS | PLATFORM_STEP_COLUMNS
+    assert "termination_reason" not in run_columns
+    assert "termination_reason" not in step_columns
 
 ==============================================================================
 FILE: tests/test_tools.py  (46 lines)
@@ -5210,7 +5878,7 @@ def test_summary_is_truncated_to_limit() -> None:
     assert text.endswith("(truncated)")
 
 ==============================================================================
-FILE: README.md  (145 lines)
+FILE: README.md  (146 lines)
 ==============================================================================
 # Agent 运行时 POC（只读工具、草稿入队与审计日志）
 
@@ -5220,9 +5888,9 @@ Python 3.11+ 实现的最小 Agent 运行时：模型只能在四个受控工具
 
 - `search_companies`、`list_events`、`search_kb`：只读；数据范围只取自调用方身份（org_id/site_id），参数里的 scope 字段一律忽略并在审计里记录被忽略的字段。
 - `draft_followup`：唯一写工具，只向 `review_queue` 插入 `status=pending` 行；不发送消息、不计算金额，金额字段与金额文本剥离为 `[金额已移除]`，疑似联系方式原样保留并标记 `needs_redaction`。
-- 运行预算：`max_steps`（默认 6）与墙钟超时（默认 30s），任一触发即 `terminated`；终止原因只写在 `agent_run_step`（`seq = 工具步数 + 1` 的 `runtime.terminate` 步，`result=terminated`，`output_summary` 带 `error_code=...`），`agent_run` 不新增列。
+- 运行预算：`max_steps`（默认 6）与墙钟超时（默认 30s），任一触发即 `terminated`；终止原因只写在 `agent_run_step`（`seq = 工具步数 + 1` 的 `runtime.terminate` 步，`result=terminated`，`output_summary` 是**固定结构的 JSON**：`{"status":"terminated","error_code":"max_steps_exceeded|wall_clock_timeout|egress_blocked","reason":同 error_code,"detail":{...}}`，键集合由 `agent_runtime/termination.py` 的 `OUTPUT_KEYS` 固定，入库前由 `parse_record` 校验，不合法直接报错不入库），`agent_run` 不新增列——`AgentRun.termination_reason` 是**只读派生属性**（不是列），从本 run 的步骤行反查。
 - 工具白名单：未注册工具、缺少权限的调用记为 `result=denied` 的步骤（仍消耗预算），不会执行。
-- 零外发分两层：① **静态结构审计（构建期强制）** `scripts/no_egress_audit.py` 用 `ast` 扫 `agent_runtime/` 与 `scripts/` 全部交付模块，命中 socket/ssl/urllib/http.client/requests/httpx/aiohttp/subprocess/ftplib/smtplib/telnetlib/xmlrpc/asyncio 或 `os.system`/`os.popen` 即打印 `VIOLATION 文件:行号 符号` 并 **退出码 1**，`runtime.py` 与 `tools/` 不接受任何豁免；这是验收期保证（约束本仓库源码），不是内核级防火墙。② **运行时取证** `EgressGuard` 挂载 socket.connect / socket.create_connection / urllib.request.urlopen / http.client.HTTPConnection.connect（装了 requests/httpx 时可选挂载其 `send`/`request`，`find_spec` 判定，不新增依赖），仅放行内部数据库端点，命中即计数并以 `egress_blocked` 终止，`uninstall()` 逐个还原，每个 run 断言 `egress_attempts=0`。已知绕过面归属：subprocess 调 curl/wget 与 `os.system`/`os.popen` 由第一层黑名单直接拦截；已建连接复用与 C 扩展 syscall 不在本单范围（由部署方 `--network none` 或 egress 网络策略兜底）；DNS 不算应用层外发。
+- 零外发分两层：① **静态结构审计（构建期强制）** `scripts/no_egress_audit.py` 用 `ast` 扫 `agent_runtime/`、`scripts/` 与 `tests/` 全部交付模块（测试与验证脚本同样在范围内），命中 socket/ssl/urllib/http.client/requests/httpx/aiohttp/subprocess/ftplib/smtplib/telnetlib/xmlrpc/asyncio 或 `os.system`/`os.popen`（含 `from os import system/popen`）即打印 `VIOLATION 文件:行号 符号` 并 **退出码 1**；豁免精确到「文件 + 具体符号」（同文件里没列出的符号照样判红），`runtime.py` 与 `tools/` 不接受任何豁免，子进程一律要求 `shell=False`（`shell=True` 直接判红）。反向取证见 `docs/checks/no-egress-audit-reverse.log`：把 `os.system` / `socket` / `subprocess(shell=True)` 放进 `scripts/` 与 `tests/` 后同一脚本 exit 1。这是验收期保证（约束本仓库源码），不是内核级防火墙。② **运行时取证** `EgressGuard` 挂载 socket.connect / socket.create_connection / urllib.request.urlopen / http.client.HTTPConnection.connect（装了 requests/httpx 时可选挂载其 `send`/`request`，`find_spec` 判定，不新增依赖），仅放行内部数据库端点，命中即计数并以 `egress_blocked` 终止，`uninstall()` 逐个还原，每个 run 断言 `egress_attempts=0`。已知绕过面归属：subprocess 调 curl/wget 与 `os.system`/`os.popen` 由第一层黑名单直接拦截；已建连接复用与 C 扩展 syscall 不在本单范围（由部署方 `--network none` 或 egress 网络策略兜底）；DNS 不算应用层外发。
 
 ## 目录
 
@@ -5235,9 +5903,10 @@ agent_runtime/            运行时实现
   audit.py                审计与复核队列存储
   egress.py               外发拦截器
   models.py               agent_run / agent_run_step / review_queue
+  termination.py          终止/拒绝原因的结构化记录（StepRecord、parse_record）
 alembic/                  三表迁移（0001）
 app/                      提案文件结构的转发层（实现仍在 agent_runtime）
-tests/                    74 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
+tests/                    85 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
 scripts/                  场景矩阵、离线自检、零外发静态门禁（no_egress_audit.py）与证据日志生成
 artifacts/                AC1..AC4 判据与实测摘要
 docs/checks/              原始运行日志（含命令与退出码）
@@ -5288,7 +5957,7 @@ python -m pip install SQLAlchemy
 python scripts/selftest.py
 ```
 
-脚本用 `sqlite+pysqlite:///:memory:` + `StaticPool` 建**内存 SQLite**，不连任何数据库服务、不联网；`build_harness()` 里先调 `Base.metadata.create_all(engine)` 建三张表，再跑 8 条定向路径 + 20 个脚本化场景，断言 296 项，末行 `OFFLINE SELF-TEST OK (296 checks)`、退出码 0。
+脚本用 `sqlite+pysqlite:///:memory:` + `StaticPool` 建**内存 SQLite**，不连任何数据库服务、不联网；`build_harness()` 里先调 `Base.metadata.create_all(engine)` 建三张表，再跑 8 条定向路径 + 20 个脚本化场景，断言 360 项，末行 `OFFLINE SELF-TEST OK (360 checks)`、退出码 0。
 
 2. 全量测试（需要 PostgreSQL 16）：
 
@@ -5305,16 +5974,16 @@ docker compose run --rm app
 python scripts/no_egress_audit.py
 ```
 
-输出 `NO-EGRESS AUDIT OK (scanned N modules, 0 violations)`、退出码 0。
+输出 `NO-EGRESS AUDIT OK (scanned N modules, 0 violations)`、退出码 0（N=48，含 `tests/`）。把脚本参数指向别处即可对任意代码树做同样审计，用于反向取证。
 
-实测：宿主 Python 3.11 + PostgreSQL 16 `pytest -q` → 72 passed, 2 skipped（共 74 条，2 条跳过为缺 requests/httpx 的可选挂载用例）；容器内同为 72 passed, 2 skipped。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
+实测：宿主 Python 3.11 + PostgreSQL 16 `pytest -q` → **85 passed**（装了 requests/httpx 时 85 全过；两者都缺时同一条可选挂载用例 skip，容器内 83 passed, 2 skipped）。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
 
 ## 命名对照（与投标文件一致）
 
 | 投标口径 | 本仓库实现 |
 | --- | --- |
 | `type=termination` 的终止步 | `agent_run_step.tool_name=runtime.terminate`、`result=terminated` |
-| `reason=max_steps` / `reason=timeout` | 终止步 `output_summary` 里的 `error_code=max_steps_exceeded` / `wall_clock_timeout` |
+| `reason=max_steps` / `reason=timeout` | 终止步 `output_summary` 的固定 JSON 里的 `error_code=max_steps_exceeded` / `wall_clock_timeout`（`reason` 同值） |
 | `status=pending` 草稿行 | `review_queue.status=pending` |
 | 场景文件 `tests/scenarios/` | `tests/scenarios/catalog.py` + `tests/test_scenarios.py` 参数化执行 |
 | `artifacts/scenarios.txt` 等 | `artifacts/` 下同名文件与 `AC1..AC4.txt` |
@@ -5325,7 +5994,7 @@ python scripts/no_egress_audit.py
 
 `agent_run_step`（11 列 = 需求 7 列 + 平台通用 4 列）：id、run_id、seq、tool_name、input_summary、output_summary、latency_ms、result（ok/error/denied/terminated）、created_at、updated_at、deleted_at。`(run_id, seq)` 唯一，摘要单条上限 600 字符，超出截断并标注 `(truncated)`。
 
-终止原因不占 `agent_run` 的列：`seq = 工具步数 + 1` 的 `runtime.terminate` 步 `result=terminated`，`input_summary`/`output_summary` 里带 `error_code=max_steps_exceeded|wall_clock_timeout|egress_blocked`。
+终止原因不占 `agent_run` 的列：`seq = 工具步数 + 1` 的 `runtime.terminate` 步 `result=terminated`，`output_summary` 是固定结构的 JSON（`status`/`error_code`/`reason`/`detail` 四键，`error_code ∈ {max_steps_exceeded, wall_clock_timeout, egress_blocked}`，被拒绝的工具同理为 `status=denied` + `error_code=unregistered_tool|unauthorized_tool`）。`AgentRun.termination_reason` 是只读派生属性：从本 run 的步骤行反查同一个值，与内存里的 `RunResult.termination_reason` 恒等；它不是列，不参与建表与迁移，`agent_run` 仍严格 14 列。
 
 `review_queue`：id、org_id、site_id、run_id、initiator_id、company_id、draft_type、content、status、source、review_note、created_at/created_by/updated_at/deleted_at。
 
@@ -5610,5 +6279,5 @@ COPY . .
 CMD ["python", "-m", "pytest", "-q"]
 
 ==============================================================================
-TOTAL FILES: 54   TOTAL LINES: 5390
+TOTAL FILES: 55   TOTAL LINES: 6055
 ==============================================================================

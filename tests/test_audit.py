@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from agent_runtime.harness import Harness
 from agent_runtime.runtime import RunConfig
-from tests.scenarios import DRAFTER, READER, final, tool
+from agent_runtime.termination import OUTPUT_KEYS, parse_record
+from tests.scenarios import DRAFTER, READER, assert_termination_record, final, tool
 
 
 def test_completed_run_is_fully_recorded(harness: Harness) -> None:
@@ -59,8 +60,8 @@ def test_terminated_run_persists_reason(harness: Harness) -> None:
     steps = harness.audit.list_steps(result.run_id)
     last = steps[-1]
     assert last["tool_name"] == "runtime.terminate"
-    assert last["result"] == "terminated"
-    assert "max_steps_exceeded" in last["output_summary"]
+    record = assert_termination_record(last, "max_steps_exceeded")
+    assert record["detail"]["max_steps"] == 2
 
 
 def test_review_queue_rows_link_back_to_run(harness: Harness) -> None:
@@ -85,6 +86,10 @@ def test_denied_call_is_audited_and_queue_untouched(harness: Harness) -> None:
 
     steps = harness.audit.list_steps(result.run_id)
     assert steps[0]["result"] == "denied"
-    assert "unauthorized_tool" in steps[0]["output_summary"]
-    assert "draft_write" in steps[0]["output_summary"]
+    denied_record = parse_record(steps[0]["output_summary"])
+    assert set(denied_record) == set(OUTPUT_KEYS)
+    assert denied_record["status"] == "denied"
+    assert denied_record["error_code"] == "unauthorized_tool"
+    assert denied_record["reason"] == "unauthorized_tool"
+    assert denied_record["detail"]["required_permission"] == "draft_write"
     assert harness.review.count() == 0

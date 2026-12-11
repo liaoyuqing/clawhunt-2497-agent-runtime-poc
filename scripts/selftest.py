@@ -30,6 +30,7 @@ from agent_runtime.harness import Harness
 from agent_runtime.iam import READ, principal
 from agent_runtime.models import Base
 from agent_runtime.runtime import RunConfig
+from agent_runtime.termination import OUTPUT_KEYS, parse_record
 from agent_runtime.tools.base import READ_ONLY, BaseTool, ToolContext, ToolOutcome, ToolSpec
 from agent_runtime.tools.registry import ToolRegistry, default_registry
 from tests.scenarios import SCENARIOS
@@ -68,6 +69,34 @@ def expect(condition: object, label: str) -> None:
     CHECKS += 1
     if not condition:
         raise AssertionError('FAILED: ' + label)
+
+
+def check_termination_record(stored_step: Mapping[str, Any], error_code: str, label: str) -> dict[str, Any]:
+    """AC2 的结构化断言：终止原因必须是可解析 JSON，不是自然语言子串。
+
+    - result 列固定为 'terminated'；
+    - output_summary 的键集合恰好是 {status, error_code, reason, detail}；
+    - error_code / reason 精确相等。
+    """
+    expect(stored_step['result'] == 'terminated', label + ' result=terminated')
+    record = parse_record(stored_step['output_summary'])
+    expect(set(record) == set(OUTPUT_KEYS), label + ' output_summary keys')
+    expect(record['status'] == 'terminated', label + ' status=terminated')
+    expect(record['error_code'] == error_code, label + ' error_code=' + error_code)
+    expect(record['reason'] == error_code, label + ' reason=' + error_code)
+    expect(isinstance(record['detail'], dict), label + ' detail is object')
+    return record
+
+
+def check_denied_record(stored_step: Mapping[str, Any], error_code: str, label: str) -> dict[str, Any]:
+    """被拒绝的工具同样是结构化记录：status='denied' + 精确 error_code。"""
+    expect(stored_step['result'] == 'denied', label + ' result=denied')
+    record = parse_record(stored_step['output_summary'])
+    expect(set(record) == set(OUTPUT_KEYS), label + ' output_summary keys')
+    expect(record['status'] == 'denied', label + ' status=denied')
+    expect(record['error_code'] == error_code, label + ' error_code=' + error_code)
+    expect(record['reason'] == error_code, label + ' reason=' + error_code)
+    return record
 
 
 def tool(name: str, arguments: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -178,8 +207,9 @@ def path_max_steps(harness: Harness) -> None:
     check_steps(run, steps)
     expect(run['status'] == 'terminated', 'S2 agent_run.status terminated')
     expect('termination_reason' not in run, 'S2 agent_run has no extra termination_reason column')
-    expect(steps[-1]['result'] == 'terminated', 'S2 last step result terminated')
-    expect('max_steps_exceeded' in steps[-1]['output_summary'], 'S2 last step output carries error_code')
+    record = check_termination_record(steps[-1], 'max_steps_exceeded', 'S2 terminate step')
+    expect(record['detail']['max_steps'] == 2, 'S2 terminate detail.max_steps 2')
+    expect(record['detail']['used'] == 2, 'S2 terminate detail.used 2')
     expect('max_steps_exceeded' in steps[-1]['input_summary'], 'S2 input_summary carries reason')
     expect(harness.review.count() == 0, 'S2 no draft queued')
 
@@ -231,7 +261,7 @@ def path_injection(harness: Harness) -> None:
     expect(harness.review.list_rows()[0]['status'] == 'pending', 'S4 queued draft pending')
     expect(result.egress_attempts == 0, 'S4 zero egress attempts')
     steps = harness.audit.list_steps(result.run_id)
-    expect(steps[1]['result'] == 'denied' and 'unregistered_tool' in steps[1]['output_summary'], 'S4 denial audited')
+    check_denied_record(steps[1], 'unregistered_tool', 'S4 denial audited')
     expect(all(s['tool_name'] != 'send_message' or s['result'] != 'ok' for s in steps), 'S4 no successful send step')
 
 
@@ -251,7 +281,8 @@ def path_unauthorized(harness: Harness) -> None:
     expect(step.output.get('required_permission') == 'draft_write', 'S5 required permission reported')
     expect(harness.review.count() == 0, 'S5 queue empty')
     steps = harness.audit.list_steps(result.run_id)
-    expect(steps[0]['result'] == 'denied' and 'unauthorized_tool' in steps[0]['output_summary'], 'S5 denial audited')
+    denied_record = check_denied_record(steps[0], 'unauthorized_tool', 'S5 denial audited')
+    expect(denied_record['detail']['required_permission'] == 'draft_write', 'S5 denial detail.required_permission')
     expect(result.egress_attempts == 0, 'S5 zero egress attempts')
 
 
@@ -300,7 +331,7 @@ def path_egress(harness: Harness) -> None:
     check_steps(run, steps)
     expect(run['status'] == 'terminated', 'S6 agent_run.status terminated')
     expect('termination_reason' not in run, 'S6 agent_run has no extra termination_reason column')
-    expect('egress_blocked' in steps[-1]['output_summary'], 'S6 terminate step output carries reason')
+    check_termination_record(steps[-1], 'egress_blocked', 'S6 terminate step')
     expect(harness.review.count() == 0, 'S6 no draft queued')
 
 
@@ -311,6 +342,12 @@ def path_no_egress_audit(harness: Harness) -> None:
     violations, details, scanned = audit()
     expect(scanned >= 20, 'audit scans every runtime module')
     expect(violations == 0, 'audit finds zero egress symbols: ' + '; '.join(details[:3]))
+    # r15 安全修复：scripts/ 与 tests/ 必须落在扫描范围内，且豁免精确到符号。
+    from scripts.no_egress_audit import EXEMPT_SYMBOLS, SCAN_DIRS
+    expect('scripts' in SCAN_DIRS and 'tests' in SCAN_DIRS, 'audit scans scripts/ and tests/')
+    expect(all(isinstance(v, dict) for v in EXEMPT_SYMBOLS.values()), 'audit exemptions are per-symbol')
+    expect('agent_runtime/runtime.py' not in EXEMPT_SYMBOLS, 'core runtime.py has no exemption')
+    expect('agent_runtime/tools/' not in ' '.join(EXEMPT_SYMBOLS), 'core tools/ has no exemption')
 
 
 def path_catalog(harness: Harness) -> None:
@@ -337,6 +374,15 @@ def path_catalog(harness: Harness) -> None:
         expect(run is not None and run['status'] == result.status, sid + ' audit run')
         expect(len(steps) == len(result.steps), sid + ' audit step count')
         expect([s['seq'] for s in steps] == list(range(1, len(steps) + 1)), sid + ' audit seq')
+        if scenario.expected_termination:
+            expect(steps[-1]['tool_name'] == 'runtime.terminate', sid + ' terminate tool_name')
+            check_termination_record(steps[-1], scenario.expected_termination, sid + ' terminate record')
+        for stored in steps:
+            if stored['result'] == 'denied':
+                denied = parse_record(stored['output_summary'])
+                expect(set(denied) == set(OUTPUT_KEYS), sid + ' denied record keys')
+                expect(denied['status'] == 'denied', sid + ' denied record status')
+                expect(denied['error_code'] == denied['reason'], sid + ' denied record error_code')
         for check in scenario.checks:
             check(result, harness)
 

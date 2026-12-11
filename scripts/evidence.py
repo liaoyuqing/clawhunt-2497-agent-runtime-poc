@@ -31,6 +31,7 @@ def _run(args: list[str], *, env: dict[str, str], python: str | None = None) -> 
         text=True,
         encoding="utf-8",
         errors="replace",
+        shell=False,
     )
     body = (completed.stdout or "") + (completed.stderr or "")
     interpreter = "python" if python is None else Path(python).name
@@ -47,6 +48,7 @@ def _run_cmd(args: list[str], *, env: dict[str, str]) -> str:
         text=True,
         encoding="utf-8",
         errors="replace",
+        shell=False,
     )
     body = (completed.stdout or "") + (completed.stderr or "")
     return f"$ {' '.join(args)}\n{body.rstrip()}\nexit_code={completed.returncode}\n"
@@ -116,6 +118,30 @@ def _pytest_scenarios(env: dict[str, str]) -> str:
     ])
 
 
+def _audit_reverse_case(env: dict[str, str]) -> str:
+    """反向取证：故意放一个违规文件，证明门禁会变红（不是一句文档声明）。
+
+    在临时目录里造 scripts/bad.py（os.system）与 tests/test_leak.py（socket），
+    再用同一份审计脚本扫这个目录：期望 exit 1 + VIOLATION 明细。
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "scripts").mkdir(parents=True, exist_ok=True)
+        (root / "tests").mkdir(parents=True, exist_ok=True)
+        (root / "scripts" / "bad.py").write_text(
+            "import os\n\n\ndef boom():\n    os.system('curl example')\n",
+            encoding="utf-8",
+        )
+        (root / "tests" / "test_leak.py").write_text("import socket\n", encoding="utf-8")
+        (root / "scripts" / "shell_true.py").write_text(
+            "import subprocess\n\nsubprocess.run('ls', shell=True)\n",
+            encoding="utf-8",
+        )
+        return _run(["scripts/no_egress_audit.py", str(root)], env=env)
+
+
 def _compose(env: dict[str, str]) -> str:
     """一键复现：docker compose 起 PostgreSQL 16，再在 compose 网络内跑全量测试。
 
@@ -154,8 +180,14 @@ def main() -> int:
 
     _log(
         "no-egress-audit",
-        "# 零外发静态门禁：ast 扫描 agent_runtime/ 与 scripts/，出现网络/子进程符号即 exit 1",
+        "# 零外发静态门禁：ast 扫描 agent_runtime/、scripts/ 与 tests/，出现网络/子进程符号即 exit 1；"
+        "豁免精确到「文件 + 符号」，子进程一律要求 shell=False",
         _run(["scripts/no_egress_audit.py"], env=offline_env),
+    )
+    _log(
+        "no-egress-audit-reverse",
+        "# 反向取证：同样的门禁对违规样例必须变红（os.system / socket / subprocess(shell=True)）",
+        _audit_reverse_case(offline_env),
     )
 
     if os.environ.get("COMPOSE_EVIDENCE", "").strip() == "1":

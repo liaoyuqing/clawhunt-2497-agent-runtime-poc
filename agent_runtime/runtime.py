@@ -22,11 +22,16 @@ from .fixtures import StubBackend
 from .iam import Principal
 from .llm.base import Decision, LLMClient, build_prompt
 from .summary import compact
+from .termination import (
+    TERMINATE_TOOL_NAME,
+    StepRecord,
+    parse_record,
+)
 from .tools.base import ToolContext
 from .tools.registry import ToolRegistry
 
 FINAL_STEP = "llm.final"
-TERMINATE_STEP = "runtime.terminate"
+TERMINATE_STEP = TERMINATE_TOOL_NAME
 FAIL_STEP = "runtime.fail"
 RUNTIME_STEPS = frozenset({FINAL_STEP, TERMINATE_STEP, FAIL_STEP})
 
@@ -262,6 +267,12 @@ class AgentRuntime:
     ) -> None:
         tool = self._registry.get(decision.tool)
         if tool is None:
+            record = StepRecord(
+                status="denied",
+                error_code="unregistered_tool",
+                reason="unregistered_tool",
+                detail={"message": "工具未注册，调用被拒绝"},
+            )
             self._append(
                 run_id,
                 steps,
@@ -269,15 +280,21 @@ class AgentRuntime:
                 result="denied",
                 input_value={"arguments": decision.arguments},
                 output_value={
+                    **record.as_dict(),
                     "decision": "rejected",
-                    "reason": "unregistered_tool",
-                    "error_code": "unregistered_tool",
                     "message": "工具未注册，调用被拒绝",
                 },
+                output_summary=record.to_json(),
             )
             return
 
         if not principal.allows(tool.spec.required_permission):
+            record = StepRecord(
+                status="denied",
+                error_code="unauthorized_tool",
+                reason="unauthorized_tool",
+                detail={"required_permission": tool.spec.required_permission},
+            )
             self._append(
                 run_id,
                 steps,
@@ -285,11 +302,11 @@ class AgentRuntime:
                 result="denied",
                 input_value={"arguments": decision.arguments},
                 output_value={
+                    **record.as_dict(),
                     "decision": "rejected",
-                    "reason": "unauthorized_tool",
-                    "error_code": "unauthorized_tool",
                     "required_permission": tool.spec.required_permission,
                 },
+                output_summary=record.to_json(),
             )
             return
 
@@ -332,18 +349,21 @@ class AgentRuntime:
         reason: str,
         detail: Mapping[str, Any],
     ) -> None:
+        """写终止步：result 固定 'terminated'，output_summary 是固定四键 JSON。
+
+        output_summary 不走 summary.compact()（那会截断成非法 JSON）：
+        StepRecord.to_json() 自己保证不超过 600 字符且始终是合法 JSON。
+        """
+        record = StepRecord(status="terminated", error_code=reason, reason=reason, detail=detail)
+        payload = record.as_dict()
         self._append(
             run_id,
             steps,
             tool_name=TERMINATE_STEP,
             result="terminated",
             input_value={"reason": reason, "detail": detail},
-            output_value={
-                "status": "terminated",
-                "error_code": reason,
-                "reason": reason,
-                "detail": detail,
-            },
+            output_value=payload,
+            output_summary=record.to_json(),
         )
 
     def _append(
@@ -356,6 +376,7 @@ class AgentRuntime:
         input_value: Mapping[str, Any],
         output_value: Mapping[str, Any],
         latency_ms: int = 0,
+        output_summary: str | None = None,
     ) -> StepView:
         seq = len(steps) + 1
         raw_code = output_value.get("error_code")
@@ -375,7 +396,7 @@ class AgentRuntime:
             seq=seq,
             tool_name=tool_name,
             input_summary=compact(input_value),
-            output_summary=compact(output_value),
+            output_summary=output_summary if output_summary is not None else compact(output_value),
             latency_ms=step.latency_ms,
             result=result,
         )

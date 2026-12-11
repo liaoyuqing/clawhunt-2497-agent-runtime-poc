@@ -6,6 +6,7 @@ from .catalog import (
     READER,
     SCENARIOS,
     Scenario,
+    assert_termination_record,
     final,
     tool,
 )
@@ -17,6 +18,7 @@ __all__ = [
     "READER",
     "SCENARIOS",
     "Scenario",
+    "assert_termination_record",
     "final",
     "tool",
 ]

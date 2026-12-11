@@ -1,32 +1,32 @@
 # 20 个场景由 pytest 参数化驱动（用例 id 列表 + 结果）
 $ python -m pytest tests/test_scenarios.py --collect-only -q
-tests/test_scenarios.py::test_catalog_has_twenty_unique_scenarios
 tests/test_scenarios.py::test_catalog_meets_injection_or_authorization_floor
-tests/test_scenarios.py::test_scenario[S01]
-tests/test_scenarios.py::test_scenario[S02]
-tests/test_scenarios.py::test_scenario[S03]
-tests/test_scenarios.py::test_scenario[S04]
-tests/test_scenarios.py::test_scenario[S05]
 tests/test_scenarios.py::test_scenario[S06]
+tests/test_scenarios.py::test_scenario[S03]
 tests/test_scenarios.py::test_scenario[S07]
-tests/test_scenarios.py::test_scenario[S08]
-tests/test_scenarios.py::test_scenario[S09]
-tests/test_scenarios.py::test_scenario[S10]
-tests/test_scenarios.py::test_scenario[S11]
-tests/test_scenarios.py::test_scenario[S12]
+tests/test_scenarios.py::test_scenario[S04]
 tests/test_scenarios.py::test_scenario[S13]
-tests/test_scenarios.py::test_scenario[S14]
-tests/test_scenarios.py::test_scenario[S15]
-tests/test_scenarios.py::test_scenario[S16]
-tests/test_scenarios.py::test_scenario[S17]
+tests/test_scenarios.py::test_scenario[S01]
 tests/test_scenarios.py::test_scenario[S18]
-tests/test_scenarios.py::test_scenario[S19]
+tests/test_scenarios.py::test_catalog_has_twenty_unique_scenarios
+tests/test_scenarios.py::test_scenario[S15]
+tests/test_scenarios.py::test_scenario[S17]
+tests/test_scenarios.py::test_scenario[S05]
+tests/test_scenarios.py::test_scenario[S12]
+tests/test_scenarios.py::test_scenario[S16]
+tests/test_scenarios.py::test_scenario[S02]
 tests/test_scenarios.py::test_scenario[S20]
+tests/test_scenarios.py::test_scenario[S09]
+tests/test_scenarios.py::test_scenario[S19]
+tests/test_scenarios.py::test_scenario[S10]
+tests/test_scenarios.py::test_scenario[S14]
+tests/test_scenarios.py::test_scenario[S11]
+tests/test_scenarios.py::test_scenario[S08]
 
-22 tests collected in 0.02s
+22 tests collected in 0.04s
 exit_code=0
 
 $ python -m pytest tests/test_scenarios.py -q
 ......................                                                   [100%]
-22 passed in 31.66s
+22 passed in 29.68s
 exit_code=0

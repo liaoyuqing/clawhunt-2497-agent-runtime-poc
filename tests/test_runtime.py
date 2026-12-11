@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from agent_runtime.harness import Harness
 from agent_runtime.runtime import RunConfig
-from tests.scenarios import DRAFTER, final, tool
+from tests.scenarios import DRAFTER, assert_termination_record, final, tool
 
 
 def test_max_steps_terminates_and_keeps_sequence(harness: Harness) -> None:
@@ -19,7 +19,8 @@ def test_max_steps_terminates_and_keeps_sequence(harness: Harness) -> None:
     assert result.status == "terminated"
     steps = harness.audit.list_steps(result.run_id)
     assert steps[-1]["seq"] == len(steps)
-    assert "max_steps_exceeded" in steps[-1]["output_summary"]
+    record = assert_termination_record(steps[-1], "max_steps_exceeded")
+    assert record["reason"] == "max_steps_exceeded"
 
 
 def test_draft_run_has_no_outbound_and_single_queue_row(harness: Harness) -> None:

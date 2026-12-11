@@ -5,11 +5,14 @@
 agent_run = 需求 9 列 + 平台通用 5 列（id / created_at / created_by / updated_at / deleted_at）；
 agent_run_step = 需求 7 列 + 平台通用 4 列（id / created_at / updated_at / deleted_at）。
 终止原因写在 agent_run_step 的 result 与 input/output_summary 里，agent_run 不设该列。
+AgentRun.termination_reason 是只读派生属性（不是列）：它按 AC2 从本 run 的
+runtime.terminate 步解析 error_code 返回，不新增列、不参与 create_table、不影响迁移列数。
 """
 from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 
 from sqlalchemy import (
     DateTime,
@@ -21,7 +24,9 @@ from sqlalchemy import (
     Uuid,
     Index,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from .termination import TERMINATE_TOOL_NAME, reason_of
 
 
 def utcnow() -> datetime:
@@ -56,6 +61,46 @@ class AgentRun(Base):
         Index("ix_agent_run_org_site_started", "org_id", "site_id", "started_at"),
     )
 
+    def __init__(self, **kwargs: Any) -> None:
+        """id（平台主键）与 run_id（业务运行号）取同一个 uuid。
+
+        两者同值后 session.get(AgentRun, run_id) 取到的就是这一行，
+        AC2 的只读派生属性 termination_reason 因此有稳定的读取入口。
+        列清单不变：仍是需求 9 列 + 平台通用 5 列，未新增任何列。
+        """
+        super().__init__(**kwargs)
+        run_id = kwargs.get("run_id")
+        if run_id is not None:
+            self.id = run_id
+
+    steps: Mapped[list["AgentRunStep"]] = relationship(
+        "AgentRunStep",
+        primaryjoin="AgentRun.run_id == AgentRunStep.run_id",
+        order_by="AgentRunStep.seq",
+        viewonly=True,
+    )
+
+    @property
+    def termination_reason(self) -> str | None:
+        """只读派生属性：本 run 的终止原因（AC2）。
+
+        需求固定了 agent_run 的列清单（run_id、agent_id、initiator_id、org_id、
+        site_id、status、started_at、finished_at、total_tokens），不含"终止原因"列，
+        因此原因按 AC2 落在 agent_run_step 上：终止步 tool_name=runtime.terminate、
+        result=terminated，output_summary 是固定四键 JSON，error_code 即原因。
+
+        本属性只是读视图：不新增列、不参与 create_table、不影响迁移列数，
+        不带 setter。它解析同一份结构化载荷，因此与 agent_run_step 行、与内存里的
+        RunResult.termination_reason 三者取值恒等。
+        """
+        for step in self.steps:
+            if step.tool_name != TERMINATE_TOOL_NAME and step.result != "terminated":
+                continue
+            reason = reason_of(step.output_summary)
+            if reason:
+                return reason
+        return None
+
 
 class AgentRunStep(Base):
     __tablename__ = "agent_run_step"
@@ -81,6 +126,13 @@ class AgentRunStep(Base):
         Index("ix_agent_run_step_run", "run_id"),
         Index("ix_agent_run_step_tool", "tool_name"),
     )
+
+    @property
+    def termination_reason(self) -> str | None:
+        """只读派生属性：本步的结构化终止原因；非终止/拒绝步返回 None。"""
+        if self.result not in ("terminated", "denied"):
+            return None
+        return reason_of(self.output_summary)
 
 
 class ReviewQueue(Base):

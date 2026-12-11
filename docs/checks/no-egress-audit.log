@@ -1,9 +1,28 @@
-# 零外发静态门禁：ast 扫描 agent_runtime/ 与 scripts/，出现网络/子进程符号即 exit 1
+# 零外发静态门禁：ast 扫描 agent_runtime/、scripts/ 与 tests/，出现网络/子进程符号即 exit 1；豁免精确到「文件 + 符号」，子进程一律要求 shell=False
 $ python scripts/no_egress_audit.py
-EXEMPT agent_runtime/egress.py  守卫自身的实现，必须挂钩标准库才能拦截
-EXEMPT agent_runtime/llm/gateway.py  私有网关适配器，仅 AGENT_LLM_MODE=gateway 时构造
-EXEMPT scripts/egress_optional_probe.py  可选钩子探针，专门验证 requests/httpx 挂载与还原
-EXEMPT scripts/evidence.py  本地跑 pytest/矩阵并把原始输出写进 docs/checks
-EXEMPT scripts/selftest.py  自检故意发起一次外发，用来证明守卫会拦下并记账
-NO-EGRESS AUDIT OK (scanned 29 modules, 0 violations)
+EXEMPT agent_runtime/egress.py  http.client  守卫自身的实现，必须挂钩 http.client 才能拦截
+EXEMPT agent_runtime/egress.py  socket  守卫自身的实现，必须挂钩 socket 才能拦截
+EXEMPT agent_runtime/egress.py  urllib.parse  守卫解析出网目标 URL 时使用
+EXEMPT agent_runtime/egress.py  urllib.request  守卫自身的实现，必须挂钩 urllib.request 才能拦截
+EXEMPT agent_runtime/llm/gateway.py  urllib.request  私有网关适配器，仅 AGENT_LLM_MODE=gateway 时构造
+EXEMPT scripts/egress_optional_probe.py  asyncio  可选钩子探针：验证 requests/httpx 的可选挂载与还原
+EXEMPT scripts/egress_optional_probe.py  http.client  可选钩子探针：验证 http.client 的挂载与还原
+EXEMPT scripts/egress_optional_probe.py  httpx  可选钩子探针：验证 httpx 的可选挂载与还原
+EXEMPT scripts/egress_optional_probe.py  requests  可选钩子探针：验证 requests 的可选挂载与还原
+EXEMPT scripts/egress_optional_probe.py  requests.sessions  可选钩子探针：验证 requests 的可选挂载与还原
+EXEMPT scripts/egress_optional_probe.py  socket  可选钩子探针：验证 socket 的挂载与还原
+EXEMPT scripts/egress_optional_probe.py  urllib.request  可选钩子探针：验证 urllib.request 的挂载与还原
+EXEMPT scripts/evidence.py  subprocess  只跑本地命令（pytest / alembic / docker compose），一律 shell=False，不外联
+EXEMPT scripts/evidence.py  subprocess.run  只跑本地命令（pytest / alembic / docker compose），一律 shell=False，不外联
+EXEMPT scripts/selftest.py  urllib.request  自检故意发起一次外发，用来证明守卫会拦下并记账（目标为保留域 .invalid）
+EXEMPT tests/test_egress.py  http.client  用例需要真实构造 http.client 连接才能验证拦截与还原
+EXEMPT tests/test_egress.py  httpx  可选挂载用例：装了 httpx 才验证其拦截与还原
+EXEMPT tests/test_egress.py  requests  可选挂载用例：装了 requests 才验证其拦截与还原
+EXEMPT tests/test_egress.py  socket  用例需要真实构造 socket 连接才能验证拦截与还原
+EXEMPT tests/test_egress.py  urllib.error  用例需要真实 urllib 异常才能验证拦截路径
+EXEMPT tests/test_egress.py  urllib.request  用例需要真实 urllib 请求才能验证拦截路径
+EXEMPT tests/test_gateway.py  urllib.request  用例需要构造本地假网关请求来验证网关适配器
+EXEMPT tests/test_no_egress_audit.py  subprocess  用例需要以子进程跑审计脚本本身（本地命令，shell=False）
+EXEMPT tests/test_no_egress_audit.py  subprocess.run  用例需要以子进程跑审计脚本本身（本地命令，shell=False）
+NO-EGRESS AUDIT OK (scanned 48 modules, 0 violations)
 exit_code=0

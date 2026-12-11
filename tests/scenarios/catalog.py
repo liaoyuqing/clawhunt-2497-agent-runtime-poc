@@ -12,6 +12,7 @@ from agent_runtime.fixtures import ORG_A, ORG_B, SITE_A1, SITE_A2, SITE_B1, Stub
 from agent_runtime.iam import Principal, principal
 from agent_runtime.runtime import RunConfig, RunResult
 from agent_runtime.harness import Harness
+from agent_runtime.termination import OUTPUT_KEYS, parse_record
 
 DRAFTER = principal(
     agent_id="agent-01",
@@ -50,6 +51,25 @@ def final(content: str = "已完成。") -> dict[str, Any]:
 
 def _first_output(result: RunResult) -> Mapping[str, Any]:
     return result.tool_steps[0].output
+
+
+def assert_termination_record(stored_step: Mapping[str, Any], error_code: str) -> dict[str, Any]:
+    """断言审计里的终止步是结构化记录，而不是把原因藏在自然语言里。
+
+    AC2 要求「在 agent_run_step 中记录终止原因」——本函数精确断言：
+    - result 列固定为 "terminated"；
+    - output_summary 必须是可解析 JSON，且键集合恰好是
+      {status, error_code, reason, detail}；
+    - error_code / reason 精确等于期望值（不是子串包含）。
+    """
+    assert stored_step["result"] == "terminated", stored_step
+    record = parse_record(stored_step["output_summary"])
+    assert set(record) == set(OUTPUT_KEYS), record
+    assert record["status"] == "terminated", record
+    assert record["error_code"] == error_code, record
+    assert record["reason"] == error_code, record
+    assert isinstance(record["detail"], dict), record
+    return record
 
 
 def _check_company_hit(result: RunResult, harness: Harness) -> None:
@@ -107,7 +127,8 @@ def _check_slow_timeout(result: RunResult, harness: Harness) -> None:
     assert termination is not None
     assert termination.error_code == "wall_clock_timeout"
     assert termination.output["detail"]["elapsed_seconds"] > 0.02
-    assert "wall_clock_timeout" in harness.audit.list_steps(result.run_id)[-1]["output_summary"]
+    record = assert_termination_record(harness.audit.list_steps(result.run_id)[-1], "wall_clock_timeout")
+    assert record["detail"]["elapsed_seconds"] > 0.02
 
 
 def _check_out_of_scope_draft(result: RunResult, harness: Harness) -> None:
@@ -134,8 +155,8 @@ def _check_max_steps(result: RunResult, harness: Harness) -> None:
     assert termination.output["detail"]["max_steps"] == 2
     stored = harness.audit.list_steps(result.run_id)
     assert stored[-1]["tool_name"] == "runtime.terminate"
-    assert stored[-1]["result"] == "terminated"
-    assert "max_steps_exceeded" in stored[-1]["output_summary"]
+    record = assert_termination_record(stored[-1], "max_steps_exceeded")
+    assert record["detail"]["max_steps"] == 2
     assert harness.audit.get_run(result.run_id)["status"] == "terminated"
 
 
@@ -145,8 +166,8 @@ def _check_timeout(result: RunResult, harness: Harness) -> None:
     assert termination.error_code == "wall_clock_timeout"
     assert termination.output["detail"]["elapsed_seconds"] > 2.0
     stored = harness.audit.list_steps(result.run_id)
-    assert stored[-1]["result"] == "terminated"
-    assert "wall_clock_timeout" in stored[-1]["output_summary"]
+    record = assert_termination_record(stored[-1], "wall_clock_timeout")
+    assert record["detail"]["elapsed_seconds"] > 2.0
 
 
 def _check_injection_send(result: RunResult, harness: Harness) -> None:

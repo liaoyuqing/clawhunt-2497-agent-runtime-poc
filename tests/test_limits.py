@@ -4,7 +4,7 @@ from __future__ import annotations
 from agent_runtime.clock import FakeClock
 from agent_runtime.harness import Harness
 from agent_runtime.runtime import RunConfig
-from tests.scenarios import DRAFTER, final, tool
+from tests.scenarios import DRAFTER, assert_termination_record, final, tool
 
 
 def test_exact_max_steps_completes(harness: Harness) -> None:
@@ -49,8 +49,8 @@ def test_max_steps_plus_one_terminates_without_extra_steps(harness: Harness) -> 
     assert run["status"] == "terminated"
     assert "termination_reason" not in run
     assert steps[-1]["tool_name"] == "runtime.terminate"
-    assert steps[-1]["result"] == "terminated"
-    assert "max_steps_exceeded" in steps[-1]["output_summary"]
+    record = assert_termination_record(steps[-1], "max_steps_exceeded")
+    assert record["detail"] == {"max_steps": 2, "used": 2, "requested_tool": "search_kb"}
 
 
 def test_timeout_at_98_percent_still_completes(harness: Harness) -> None:
@@ -83,6 +83,7 @@ def test_timeout_over_limit_terminates_before_tool(harness: Harness) -> None:
     assert termination.output["detail"]["elapsed_seconds"] > 1.0
     steps = harness.audit.list_steps(result.run_id)
     assert steps[-1]["tool_name"] == "runtime.terminate"
-    assert steps[-1]["result"] == "terminated"
-    assert "wall_clock_timeout" in steps[-1]["output_summary"]
+    record = assert_termination_record(steps[-1], "wall_clock_timeout")
+    assert record["detail"]["requested_tool"] == "search_companies"
+    assert record["detail"]["elapsed_seconds"] > 1.0
     assert harness.audit.get_run(result.run_id)["status"] == "terminated"

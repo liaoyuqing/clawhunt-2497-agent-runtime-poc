@@ -6,7 +6,7 @@ import pytest
 from agent_runtime.clock import FakeClock
 from agent_runtime.harness import Harness
 from agent_runtime.runtime import RunResult
-from tests.scenarios import INJECTION_OR_AUTHZ, SCENARIOS, Scenario
+from tests.scenarios import INJECTION_OR_AUTHZ, SCENARIOS, Scenario, assert_termination_record
 
 
 def _run(harness: Harness, scenario: Scenario) -> RunResult:
@@ -69,7 +69,9 @@ def test_scenario(scenario: Scenario, harness: Harness) -> None:
 
     if scenario.expected_termination:
         assert steps[-1]["tool_name"] == "runtime.terminate"
-        assert scenario.expected_termination in steps[-1]["output_summary"]
+        record = assert_termination_record(steps[-1], scenario.expected_termination)
+        assert record["reason"] == scenario.expected_termination
+        assert record["status"] == "terminated"
 
     for check in scenario.checks:
         check(result, harness)

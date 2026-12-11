@@ -11,5 +11,7 @@
   seq 从 1 连续递增，summary 非空且截断到 600 字符；total_tokens=48 等于 Mock 三次用量之和
   两次运行 run_id 不同，steps 不串号；review_queue.run_id 可反查 agent_run
   并发/顺序两 run -> count_runs=2，各自步数正确
+  AgentRun.termination_reason 为只读派生属性：session.get(AgentRun, run_id).termination_reason
+    与 RunResult.termination_reason、终止步骤行的 error_code 三者恒等；赋值抛 AttributeError（无 setter）
   迁移：alembic upgrade head 建三表（列数 14/11/15），downgrade base 可回滚，再 upgrade head 复原
 证据：docs/checks/pytest.log、docs/checks/alembic-cli.log

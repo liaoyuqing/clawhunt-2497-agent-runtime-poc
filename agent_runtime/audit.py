@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from .models import AgentRun, AgentRunStep, ReviewQueue, utcnow
+from .termination import parse_record
 
 
 def _as_iso(value: datetime | None) -> str | None:
@@ -63,6 +64,10 @@ class AuditStore:
         latency_ms: int,
         result: str,
     ) -> None:
+        # 终止/拒绝步的 output_summary 必须是合法结构化 JSON：越界就地抛错，
+        # 不让脏记录进库（AC2 要求终止原因可机器断言）。
+        if result in ("terminated", "denied"):
+            parse_record(output_summary)
         with self._session_factory() as session:
             session.add(
                 AgentRunStep(
@@ -113,6 +118,21 @@ class AuditStore:
                 "updated_at": _as_iso(run.updated_at),
                 "deleted_at": _as_iso(run.deleted_at),
             }
+
+    def get_termination_reason(self, run_id: uuid.UUID) -> str | None:
+        """结构化读入口：本 run 的终止原因（AC2）。
+
+        不是 agent_run 的列，而是从 agent_run_step 的终止步解析：
+        tool_name=runtime.terminate、result=terminated，output_summary 是固定四键 JSON，
+        error_code 即原因。没有终止步时返回 None。
+        """
+        with self._session_factory() as session:
+            run = session.execute(
+                select(AgentRun).where(AgentRun.run_id == run_id)
+            ).scalar_one_or_none()
+            if run is None:
+                return None
+            return run.termination_reason
 
     def list_steps(self, run_id: uuid.UUID) -> list[dict[str, Any]]:
         with self._session_factory() as session:

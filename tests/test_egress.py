@@ -20,7 +20,7 @@ from agent_runtime.harness import Harness
 from agent_runtime.runtime import RunConfig
 from agent_runtime.tools.base import READ_ONLY, BaseTool, ToolContext, ToolOutcome, ToolSpec
 from agent_runtime.tools.registry import ToolRegistry
-from tests.scenarios import DRAFTER, final, tool
+from tests.scenarios import DRAFTER, assert_termination_record, final, tool
 
 
 def test_guard_blocks_and_records_urlopen() -> None:
@@ -91,7 +91,8 @@ def test_runtime_terminates_on_egress_attempt(harness: Harness) -> None:
     assert "termination_reason" not in run
     steps = harness.audit.list_steps(result.run_id)
     assert steps[-1]["tool_name"] == "runtime.terminate"
-    assert "egress_blocked" in steps[-1]["output_summary"]
+    record = assert_termination_record(steps[-1], "egress_blocked")
+    assert record["detail"]["detail"]
 
 
 def test_normal_runs_make_zero_egress_attempts(harness: Harness) -> None:
