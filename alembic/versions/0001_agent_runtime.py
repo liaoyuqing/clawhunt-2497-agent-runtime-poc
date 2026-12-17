@@ -1,8 +1,9 @@
 """agent_run / agent_run_step / review_queue
 
 两张审计表严格按需求列清单建列：agent_run 为需求 9 列 + 平台通用 5 列，
-agent_run_step 为需求 7 列 + 平台通用 4 列；终止原因不进 agent_run，
-而是落在 agent_run_step 的 result / input_summary / output_summary 上。
+agent_run_step 为需求 7 列 + 平台通用 7 列（id / org_id / site_id / created_at / created_by / updated_at / deleted_at）；
+agent_run_step 的 org_id、site_id 沿用所属 agent_run，created_by 取 agent_run.initiator_id（发起人）。
+终止原因不进 agent_run，而是落在 agent_run_step 的 result / input_summary / output_summary 上。
 
 Revision ID: 0001
 Revises:
@@ -44,6 +45,8 @@ def upgrade() -> None:
         "agent_run_step",
         sa.Column("id", sa.Uuid(), primary_key=True),
         sa.Column("run_id", sa.Uuid(), sa.ForeignKey("agent_run.run_id", ondelete="CASCADE"), nullable=False),
+        sa.Column("org_id", sa.Uuid(), nullable=False),
+        sa.Column("site_id", sa.Uuid(), nullable=False),
         sa.Column("seq", sa.Integer(), nullable=False),
         sa.Column("tool_name", sa.String(length=64), nullable=False),
         sa.Column("input_summary", sa.Text(), nullable=False),
@@ -51,10 +54,12 @@ def upgrade() -> None:
         sa.Column("latency_ms", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("result", sa.String(length=16), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
+        sa.Column("created_by", sa.String(length=64), nullable=False, server_default="system"),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
         sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True),
         sa.UniqueConstraint("run_id", "seq", name="uq_agent_run_step_run_seq"),
     )
+    op.create_index("ix_agent_run_step_scope", "agent_run_step", ["org_id", "site_id"])
     op.create_index("ix_agent_run_step_run", "agent_run_step", ["run_id"])
     op.create_index("ix_agent_run_step_tool", "agent_run_step", ["tool_name"])
 

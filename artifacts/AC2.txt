@@ -14,5 +14,7 @@
   运行期外发尝试 -> terminated/egress_blocked
   agent_run 严格为需求 9 列 + 平台通用 5 列，不含 termination_reason；
     AgentRun.termination_reason 是只读派生属性（从步骤行反查），不是列，不参与建表与迁移；
+    agent_run_step 为 14 列（需求 7 列 + 平台通用 7 列），终止/拒绝步同样记录
+    org_id、site_id、created_by，取值沿用所属 agent_run（created_by 取 initiator_id 发起人）；
     落库断言见 tests/test_limits.py 与 tests/test_termination_reason.py
 证据：docs/checks/pytest.log、docs/checks/cli-demo.log、docs/checks/ac-matrix.log

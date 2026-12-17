@@ -9,9 +9,9 @@ RUN_DDL = ("create table agent_run (id text, run_id text, agent_id text, initiat
            "org_id text, site_id text, status text, started_at text, finished_at text, "
            "total_tokens text, created_at text, created_by text, updated_at text, "
            "deleted_at text)")
-STEP_DDL = ("create table agent_run_step (id text, run_id text, seq text, tool_name text, "
-            "input_summary text, output_summary text, latency_ms text, result text, "
-            "created_at text, updated_at text, deleted_at text)")
+STEP_DDL = ("create table agent_run_step (id text, run_id text, org_id text, site_id text, "
+            "seq text, tool_name text, input_summary text, output_summary text, latency_ms text, "
+            "result text, created_at text, created_by text, updated_at text, deleted_at text)")
 QUEUE_DDL = ("create table review_queue (id text, run_id text, company_id text, status text, "
              "summary text, created_at text, created_by text, org_id text, site_id text, "
              "agent_id text, initiator_id text, updated_at text, deleted_at text, "
@@ -49,8 +49,11 @@ class Run:
 
     def put(self, rid, tool, res, summ):
         s = self.seq(rid) + 1
-        self.db.execute("insert into agent_run_step values (%s)" % ",".join("?" * 11),
-                        (rid + ":%d" % s, rid, s, tool, "", summ, 0, res, "", "", ""))
+        org, site, who = self.db.execute("select org_id,site_id,initiator_id from agent_run "
+                                         "where run_id=?", (rid,)).fetchone()
+        self.db.execute("insert into agent_run_step values (%s)" % ",".join("?" * 14),
+                        (rid + ":%d" % s, rid, org, site, s, tool, "", summ, 0, res, "",
+                         who, "", ""))
 
     def ended(self, rid):
         return bool(self.db.execute(
@@ -79,7 +82,7 @@ class Run:
     def run(self, rid, steps, cut=None):
         self.db.execute("insert into agent_run values (%s)" % ",".join("?" * 14),
                         (rid, rid, "agent-01", "user-01", "org-A", "site-A1", "running", "",
-                         "", 0, "", "agent-01", "", ""))
+                         "", 0, "", "user-01", "", ""))
         used, st = 0, "completed"
         for i, (name, args) in enumerate(steps):
             if cut is not None and i >= cut:       # 墙钟超时
@@ -161,11 +164,19 @@ def main():
     assert rt.run("cut", parse("sc"), cut=0) == "wall_clock_timeout"
     n += 2
     assert db.execute("select count(*) from pragma_table_info('agent_run')").fetchone()[0] == 14
-    assert db.execute("select count(*) from pragma_table_info('agent_run_step')").fetchone()[0] == 11
+    sc = [r[1] for r in db.execute("select * from pragma_table_info('agent_run_step')")]
+    assert sc == ["id", "run_id", "org_id", "site_id", "seq", "tool_name", "input_summary",
+                  "output_summary", "latency_ms", "result", "created_at", "created_by",
+                  "updated_at", "deleted_at"], sc              # AC4：需求 7 列 + 通用 7 列
+    joined = db.execute("select count(*), count(*) filter (where s.org_id=r.org_id and "
+                        "s.site_id=r.site_id and s.created_by=r.initiator_id and "
+                        "r.created_by=r.initiator_id) from agent_run_step s join agent_run r "
+                        "on r.run_id=s.run_id").fetchone()
+    assert joined[0] > 0 and joined[0] == joined[1], joined   # AC4：三列沿用所属 run
     seqs = [int(r[0]) for r in db.execute("select seq from agent_run_step where run_id='ov0' "
                                           "order by seq")]
     assert seqs == list(range(1, len(seqs) + 1)), seqs              # AC4：seq 连续
-    n += 3
+    n += 4
     before = db.execute("select count(*) from review_queue").fetchone()[0]
     assert rt.tool("ov0", "df", {"company_id": "C9"}) == "denied:run_terminated"
     assert db.execute("select count(*) from review_queue").fetchone()[0] == before

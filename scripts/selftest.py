@@ -52,15 +52,16 @@ READER = principal(
 
 CHECKS = 0
 
-# 需求写死的审计列清单（9 + 平台通用 5 / 7 + 平台通用 4），多一列即视为 schema 偏离。
+# 需求写死的审计列清单（9 + 平台通用 5 / 7 + 平台通用 7），多一列即视为 schema 偏离。
 RUN_COLUMNS = {
     'id', 'run_id', 'agent_id', 'initiator_id', 'org_id', 'site_id', 'status',
     'started_at', 'finished_at', 'total_tokens',
     'created_at', 'created_by', 'updated_at', 'deleted_at',
 }
 STEP_COLUMNS = {
-    'id', 'run_id', 'seq', 'tool_name', 'input_summary', 'output_summary',
-    'latency_ms', 'result', 'created_at', 'updated_at', 'deleted_at',
+    'id', 'run_id', 'org_id', 'site_id', 'seq', 'tool_name', 'input_summary',
+    'output_summary', 'latency_ms', 'result', 'created_at', 'created_by',
+    'updated_at', 'deleted_at',
 }
 
 
@@ -124,7 +125,11 @@ def build_harness() -> Harness:
 def check_steps(run: Mapping[str, Any], steps: list[dict[str, Any]]) -> None:
     expect(bool(run['run_id']), 'agent_run.run_id persisted')
     expect(set(run) == RUN_COLUMNS, 'agent_run = requirement 9 columns + platform 5 columns')
-    expect(all(set(s) == STEP_COLUMNS for s in steps), 'agent_run_step = requirement 7 + platform 4')
+    expect(all(set(s) == STEP_COLUMNS for s in steps), 'agent_run_step = requirement 7 + platform 7')
+    expect(run['created_by'] == run['initiator_id'], 'agent_run.created_by = initiator_id')
+    expect(all(s['org_id'] == run['org_id'] for s in steps), 'step.org_id follows agent_run.org_id')
+    expect(all(s['site_id'] == run['site_id'] for s in steps), 'step.site_id follows agent_run.site_id')
+    expect(all(s['created_by'] == run['created_by'] for s in steps), 'step.created_by follows agent_run.created_by')
     expect(run['status'] in {'completed', 'terminated', 'failed'}, 'agent_run.status is valid')
     expect(len(steps) >= 1, 'agent_run_step has at least one row')
     expect([s['seq'] for s in steps] == list(range(1, len(steps) + 1)), 'seq starts at 1 and is contiguous')

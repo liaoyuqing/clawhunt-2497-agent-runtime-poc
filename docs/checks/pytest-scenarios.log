@@ -1,32 +1,40 @@
 # 20 个场景由 pytest 参数化驱动（用例 id 列表 + 结果）
 $ python -m pytest tests/test_scenarios.py --collect-only -q
-tests/test_scenarios.py::test_scenario[S05]
-tests/test_scenarios.py::test_scenario[S10]
-tests/test_scenarios.py::test_scenario[S11]
-tests/test_scenarios.py::test_scenario[S02]
 tests/test_scenarios.py::test_scenario[S04]
-tests/test_scenarios.py::test_catalog_meets_injection_or_authorization_floor
-tests/test_scenarios.py::test_scenario[S20]
-tests/test_scenarios.py::test_scenario[S12]
+tests/test_scenarios.py::test_scenario[S10]
+tests/test_scenarios.py::test_scenario[S07]
+tests/test_scenarios.py::test_scenario[S14]
+tests/test_scenarios.py::test_scenario[S11]
 tests/test_scenarios.py::test_scenario[S19]
+tests/test_scenarios.py::test_scenario[S16]
+tests/test_scenarios.py::test_scenario[S09]
+tests/test_scenarios.py::test_scenario[S12]
+tests/test_scenarios.py::test_catalog_meets_injection_or_authorization_floor
+tests/test_scenarios.py::test_scenario[S15]
+tests/test_scenarios.py::test_scenario[S05]
+tests/test_scenarios.py::test_scenario[S20]
+tests/test_scenarios.py::test_scenario[S17]
+tests/test_scenarios.py::test_scenario[S03]
+tests/test_scenarios.py::test_scenario[S06]
+tests/test_scenarios.py::test_catalog_has_twenty_unique_scenarios
 tests/test_scenarios.py::test_scenario[S01]
 tests/test_scenarios.py::test_scenario[S18]
-tests/test_scenarios.py::test_scenario[S16]
-tests/test_scenarios.py::test_catalog_has_twenty_unique_scenarios
-tests/test_scenarios.py::test_scenario[S08]
 tests/test_scenarios.py::test_scenario[S13]
-tests/test_scenarios.py::test_scenario[S14]
-tests/test_scenarios.py::test_scenario[S17]
-tests/test_scenarios.py::test_scenario[S07]
-tests/test_scenarios.py::test_scenario[S06]
-tests/test_scenarios.py::test_scenario[S15]
-tests/test_scenarios.py::test_scenario[S03]
-tests/test_scenarios.py::test_scenario[S09]
+tests/test_scenarios.py::test_scenario[S02]
+tests/test_scenarios.py::test_scenario[S08]
 
-22 tests collected in 0.11s
+22 tests collected in 0.04s
+C:\Users\Administrator\.venvs\hf-bgm\Lib\site-packages\pytest_asyncio\plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
 exit_code=0
 
 $ python -m pytest tests/test_scenarios.py -q
 ......................                                                   [100%]
-22 passed in 32.91s
+22 passed in 32.38s
+C:\Users\Administrator\.venvs\hf-bgm\Lib\site-packages\pytest_asyncio\plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
 exit_code=0

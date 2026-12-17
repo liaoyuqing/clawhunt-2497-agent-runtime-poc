@@ -11,10 +11,14 @@ status/started_at/finished_at/total_tokens 这 9 个语义列，不另开 termin
 """
 from __future__ import annotations
 
+import uuid
+
 from sqlalchemy import inspect
 
 from agent_runtime.clock import FakeClock
+from agent_runtime.fixtures import ORG_B, SITE_B1
 from agent_runtime.harness import Harness
+from agent_runtime.iam import principal
 from agent_runtime.models import AgentRun, AgentRunStep
 from agent_runtime.runtime import RunConfig
 from agent_runtime.termination import OUTPUT_KEYS, parse_record
@@ -42,7 +46,7 @@ REQUIREMENT_STEP_COLUMNS = {
     "latency_ms",
     "result",
 }
-PLATFORM_STEP_COLUMNS = {"id", "created_at", "updated_at", "deleted_at"}
+PLATFORM_STEP_COLUMNS = {"id", "org_id", "site_id", "created_at", "created_by", "updated_at", "deleted_at"}
 
 
 def _run_and_steps(harness: Harness, *, max_steps: int, timeout_seconds: float, advance: float):
@@ -162,12 +166,86 @@ def test_termination_reason_property_is_read_only(harness: Harness) -> None:
 
 
 def test_audit_tables_match_the_requirement_column_lists(harness: Harness) -> None:
-    """agent_run 9+5、agent_run_step 7+4：一个列都不多，派生属性不占列。"""
+    """agent_run 9+5、agent_run_step 7+7：一个列都不多，派生属性不占列。"""
     engine = harness.session_factory.kw["bind"]
     inspector = inspect(engine)
     run_columns = {column["name"] for column in inspector.get_columns("agent_run")}
-    step_columns = {column["name"] for column in inspector.get_columns("agent_run_step")}
+    step_column_map = {column["name"]: column for column in inspector.get_columns("agent_run_step")}
+    step_columns = set(step_column_map)
     assert run_columns == REQUIREMENT_RUN_COLUMNS | PLATFORM_RUN_COLUMNS
     assert step_columns == REQUIREMENT_STEP_COLUMNS | PLATFORM_STEP_COLUMNS
+    for name in ("org_id", "site_id", "created_by"):
+        assert step_column_map[name]["nullable"] is False
     assert "termination_reason" not in run_columns
     assert "termination_reason" not in step_columns
+
+
+def test_agent_run_step_scope_columns_follow_parent_run(harness: Harness) -> None:
+    """AC4：agent_run_step 的 org_id / site_id / created_by 与所属 agent_run 逐行一致。
+
+    写入时沿用所属 agent_run：org_id、site_id 原样带下；created_by 取 agent_run.initiator_id
+    （发起人），而 start_run 同时把 initiator_id 写入 agent_run.created_by，因此
+    step.created_by == run.initiator_id == run.created_by。覆盖 ok / denied / terminated 步，
+    并用组织、站点、发起人各不相同的两个主体验证不是写死值。"""
+    other = principal(
+        agent_id="agent-09",
+        initiator_id="user-09",
+        org_id=ORG_B,
+        site_id=SITE_B1,
+        roles=["agent_drafter"],
+    )
+    runs = (
+        (
+            DRAFTER,
+            (
+                tool("search_companies", {"query": "智造"}),
+                tool("send_message", {"to": "all", "text": "群发"}),
+                final("完成。"),
+            ),
+            RunConfig(max_steps=4, timeout_seconds=10),
+            "completed",
+        ),
+        (
+            other,
+            (tool("list_events", {}), final("完成。")),
+            RunConfig(max_steps=4, timeout_seconds=10),
+            "completed",
+        ),
+        (
+            DRAFTER,
+            (
+                tool("search_companies", {"query": "智造"}),
+                tool("list_events", {}),
+                tool("search_kb", {"q": "SOP"}),
+                final("不应到达。"),
+            ),
+            RunConfig(max_steps=2, timeout_seconds=10),
+            "terminated",
+        ),
+    )
+    seen_orgs: set[str] = set()
+    for who, script, config, expected_status in runs:
+        result = harness.run(principal=who, script=script, config=config, clock=FakeClock())
+        assert result.status == expected_status
+        run = harness.audit.get_run(result.run_id)
+        steps = harness.audit.list_steps(result.run_id)
+        assert run is not None and steps
+        seen_orgs.add(run["org_id"])
+        for step in steps:
+            assert set(step) == REQUIREMENT_STEP_COLUMNS | PLATFORM_STEP_COLUMNS
+            assert step["org_id"] == run["org_id"] == str(who.org_id)
+            assert step["site_id"] == run["site_id"] == str(who.site_id)
+            assert step["created_by"] == run["initiator_id"] == run["created_by"] == who.initiator_id
+            # 关联列落的是 UUID 类型而不是任意字符串。
+            assert uuid.UUID(step["org_id"]) == who.org_id
+            assert uuid.UUID(step["site_id"]) == who.site_id
+        with harness.session_factory() as session:
+            run_row = session.get(AgentRun, result.run_id)
+            assert run_row is not None
+            step_rows = session.query(AgentRunStep).filter(AgentRunStep.run_id == result.run_id).all()
+            assert len(step_rows) == len(steps)
+            for row in step_rows:
+                assert row.org_id == run_row.org_id == who.org_id
+                assert row.site_id == run_row.site_id == who.site_id
+                assert row.created_by == run_row.initiator_id == run_row.created_by == who.initiator_id
+    assert len(seen_orgs) == 2  # 两个不同组织都各归各的，不是写死值

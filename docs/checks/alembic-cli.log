@@ -26,8 +26,8 @@ for name in ('agent_run', 'agent_run_step', 'review_queue'):
 tables=agent_run,agent_run_step,alembic_version,review_queue
 agent_run_columns=14
 agent_run_column_names=id,run_id,agent_id,initiator_id,org_id,site_id,status,started_at,finished_at,total_tokens,created_at,created_by,updated_at,deleted_at
-agent_run_step_columns=11
-agent_run_step_column_names=id,run_id,seq,tool_name,input_summary,output_summary,latency_ms,result,created_at,updated_at,deleted_at
+agent_run_step_columns=14
+agent_run_step_column_names=id,run_id,org_id,site_id,seq,tool_name,input_summary,output_summary,latency_ms,result,created_at,created_by,updated_at,deleted_at
 review_queue_columns=15
 review_queue_column_names=id,org_id,site_id,run_id,initiator_id,company_id,draft_type,content,status,source,review_note,created_at,created_by,updated_at,deleted_at
 exit_code=0
@@ -74,8 +74,8 @@ for name in ('agent_run', 'agent_run_step', 'review_queue'):
 tables=agent_run,agent_run_step,alembic_version,review_queue
 agent_run_columns=14
 agent_run_column_names=id,run_id,agent_id,initiator_id,org_id,site_id,status,started_at,finished_at,total_tokens,created_at,created_by,updated_at,deleted_at
-agent_run_step_columns=11
-agent_run_step_column_names=id,run_id,seq,tool_name,input_summary,output_summary,latency_ms,result,created_at,updated_at,deleted_at
+agent_run_step_columns=14
+agent_run_step_column_names=id,run_id,org_id,site_id,seq,tool_name,input_summary,output_summary,latency_ms,result,created_at,created_by,updated_at,deleted_at
 review_queue_columns=15
 review_queue_column_names=id,org_id,site_id,run_id,initiator_id,company_id,draft_type,content,status,source,review_note,created_at,created_by,updated_at,deleted_at
 exit_code=0

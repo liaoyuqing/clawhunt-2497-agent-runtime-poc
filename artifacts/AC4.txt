@@ -1,17 +1,20 @@
 验收 4：每次运行都能在 agent_run 与 agent_run_step 中查到完整记录
 
-命令：python -m pytest tests/test_audit.py tests/test_runtime.py tests/test_migration.py -q
+命令：python -m pytest -q   （全量 88 passed in 83.78s；含 test_audit / test_runtime / test_migration / test_termination_reason）
 实测：
   agent_run 14 列（需求 9 + 平台 5）：id、run_id、agent_id、initiator_id、org_id、site_id、
     status、started_at、finished_at、total_tokens、created_at、created_by、updated_at、deleted_at
   模型定义见 agent_runtime/models.py，建表语句见 alembic/versions/0001_agent_runtime.py
-  agent_run_step 11 列（需求 7 + 平台 4）：id、run_id、seq、tool_name、input_summary、
-    output_summary、latency_ms、result、created_at、updated_at、deleted_at
+  agent_run_step 14 列（需求 7 + 平台 7）：id、run_id、org_id、site_id、seq、tool_name、
+    input_summary、output_summary、latency_ms、result、created_at、created_by、updated_at、deleted_at
+    其中 org_id、site_id、created_by 写入时沿用所属 agent_run：org_id、site_id 原样带下，
+    created_by 取 agent_run.initiator_id（发起人，与 agent_run.created_by 同值）；三列非空，
+    索引 ix_agent_run_step_scope (org_id, site_id)；由 test_termination_reason.py 断言落库一致
   0 工具运行也有 run 行 + 1 条 llm.final 步；终止运行末步 tool_name=runtime.terminate、result=terminated
   seq 从 1 连续递增，summary 非空且截断到 600 字符；total_tokens=48 等于 Mock 三次用量之和
   两次运行 run_id 不同，steps 不串号；review_queue.run_id 可反查 agent_run
   并发/顺序两 run -> count_runs=2，各自步数正确
   AgentRun.termination_reason 为只读派生属性：session.get(AgentRun, run_id).termination_reason
     与 RunResult.termination_reason、终止步骤行的 error_code 三者恒等；赋值抛 AttributeError（无 setter）
-  迁移：alembic upgrade head 建三表（列数 14/11/15），downgrade base 可回滚，再 upgrade head 复原
+  迁移：alembic upgrade head 建三表（列数 14/14/15），downgrade base 可回滚，再 upgrade head 复原
 证据：docs/checks/pytest.log、docs/checks/alembic-cli.log

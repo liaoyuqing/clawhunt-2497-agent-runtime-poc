@@ -69,16 +69,21 @@ class AuditStore:
         if result in ("terminated", "denied"):
             parse_record(output_summary)
         with self._session_factory() as session:
+            # 平台通用列沿用所属 run：org_id/site_id 原样带下，发起人取 initiator_id（与 run.created_by 同值）。
+            run = session.execute(select(AgentRun).where(AgentRun.run_id == run_id)).scalar_one()
             session.add(
                 AgentRunStep(
                     id=uuid.uuid4(),
                     run_id=run_id,
+                    org_id=run.org_id,
+                    site_id=run.site_id,
                     seq=seq,
                     tool_name=tool_name,
                     input_summary=input_summary,
                     output_summary=output_summary,
                     latency_ms=max(0, int(latency_ms)),
                     result=result,
+                    created_by=run.initiator_id,
                 )
             )
             session.commit()
@@ -147,6 +152,8 @@ class AuditStore:
                 {
                     "id": str(row.id),
                     "run_id": str(row.run_id),
+                    "org_id": str(row.org_id),
+                    "site_id": str(row.site_id),
                     "seq": row.seq,
                     "tool_name": row.tool_name,
                     "input_summary": row.input_summary,
@@ -154,6 +161,7 @@ class AuditStore:
                     "latency_ms": row.latency_ms,
                     "result": row.result,
                     "created_at": _as_iso(row.created_at),
+                    "created_by": row.created_by,
                     "updated_at": _as_iso(row.updated_at),
                     "deleted_at": _as_iso(row.deleted_at),
                 }

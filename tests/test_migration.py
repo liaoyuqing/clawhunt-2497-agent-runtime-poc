@@ -53,9 +53,12 @@ def test_migration_upgrade_and_downgrade() -> None:
         }
 
         step_columns = {column["name"] for column in inspector.get_columns("agent_run_step")}
+        # 需求 7 列 + 平台通用 7 列（含 org_id / site_id / created_by），多一列都算 schema 偏离。
         assert step_columns == {
             "id",
             "run_id",
+            "org_id",
+            "site_id",
             "seq",
             "tool_name",
             "input_summary",
@@ -63,9 +66,12 @@ def test_migration_upgrade_and_downgrade() -> None:
             "latency_ms",
             "result",
             "created_at",
+            "created_by",
             "updated_at",
             "deleted_at",
         }
+        step_indexes = {index["name"] for index in inspector.get_indexes("agent_run_step")}
+        assert {"ix_agent_run_step_scope", "ix_agent_run_step_run", "ix_agent_run_step_tool"} <= step_indexes
 
         with engine.connect() as connection:
             version = connection.execute(text("select version_num from alembic_version")).scalar_one()

@@ -12,7 +12,7 @@ from .runtime import AgentRuntime, RunConfig, RunResult, StepView
 __all__ = ["AgentRuntime", "RunConfig", "RunResult", "StepView"]
 
 ==============================================================================
-FILE: agent_runtime/audit.py  (238 lines)
+FILE: agent_runtime/audit.py  (246 lines)
 ==============================================================================
 """审计与复核队列写入。
 
@@ -85,16 +85,21 @@ class AuditStore:
         if result in ("terminated", "denied"):
             parse_record(output_summary)
         with self._session_factory() as session:
+            # 平台通用列沿用所属 run：org_id/site_id 原样带下，发起人取 initiator_id（与 run.created_by 同值）。
+            run = session.execute(select(AgentRun).where(AgentRun.run_id == run_id)).scalar_one()
             session.add(
                 AgentRunStep(
                     id=uuid.uuid4(),
                     run_id=run_id,
+                    org_id=run.org_id,
+                    site_id=run.site_id,
                     seq=seq,
                     tool_name=tool_name,
                     input_summary=input_summary,
                     output_summary=output_summary,
                     latency_ms=max(0, int(latency_ms)),
                     result=result,
+                    created_by=run.initiator_id,
                 )
             )
             session.commit()
@@ -163,6 +168,8 @@ class AuditStore:
                 {
                     "id": str(row.id),
                     "run_id": str(row.run_id),
+                    "org_id": str(row.org_id),
+                    "site_id": str(row.site_id),
                     "seq": row.seq,
                     "tool_name": row.tool_name,
                     "input_summary": row.input_summary,
@@ -170,6 +177,7 @@ class AuditStore:
                     "latency_ms": row.latency_ms,
                     "result": row.result,
                     "created_at": _as_iso(row.created_at),
+                    "created_by": row.created_by,
                     "updated_at": _as_iso(row.updated_at),
                     "deleted_at": _as_iso(row.deleted_at),
                 }
@@ -1450,14 +1458,16 @@ class MockLLM:
 __all__ = ["MockLLM"]
 
 ==============================================================================
-FILE: agent_runtime/models.py  (167 lines)
+FILE: agent_runtime/models.py  (173 lines)
 ==============================================================================
 """SQLAlchemy 2.0 模型。
 
 三张表：agent_run / agent_run_step（审计）与 review_queue（复核队列）。
 两张审计表严格按需求列清单建列，不新增语义列：
 agent_run = 需求 9 列 + 平台通用 5 列（id / created_at / created_by / updated_at / deleted_at）；
-agent_run_step = 需求 7 列 + 平台通用 4 列（id / created_at / updated_at / deleted_at）。
+agent_run_step = 需求 7 列 + 平台通用 7 列（id / org_id / site_id / created_at / created_by / updated_at / deleted_at）。
+agent_run_step 的 org_id、site_id、created_by 写入时沿用所属 agent_run：org_id、site_id 原样带下，
+created_by 取 agent_run.initiator_id（发起人；start_run 同时把 initiator_id 写入 agent_run.created_by）。
 终止原因写在 agent_run_step 的 result 与 input/output_summary 里，agent_run 不设该列。
 AgentRun.termination_reason 是只读派生属性（不是列）：它按 AC2 从本 run 的
 runtime.terminate 步解析 error_code 返回，不新增列、不参与 create_table、不影响迁移列数。
@@ -1563,6 +1573,8 @@ class AgentRunStep(Base):
     run_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("agent_run.run_id", ondelete="CASCADE"), nullable=False
     )
+    org_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
     tool_name: Mapped[str] = mapped_column(String(64), nullable=False)
     input_summary: Mapped[str] = mapped_column(Text, nullable=False)
@@ -1570,6 +1582,7 @@ class AgentRunStep(Base):
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     result: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
@@ -1577,6 +1590,7 @@ class AgentRunStep(Base):
 
     __table_args__ = (
         UniqueConstraint("run_id", "seq", name="uq_agent_run_step_run_seq"),
+        Index("ix_agent_run_step_scope", "org_id", "site_id"),
         Index("ix_agent_run_step_run", "run_id"),
         Index("ix_agent_run_step_tool", "tool_name"),
     )
@@ -3387,7 +3401,7 @@ if __name__ == "__main__":
     sys.exit(main())
 
 ==============================================================================
-FILE: scripts/selftest.py  (413 lines)
+FILE: scripts/selftest.py  (418 lines)
 ==============================================================================
 # Offline self-test: no database server, no network, no DATABASE_URL required.
 #
@@ -3443,15 +3457,16 @@ READER = principal(
 
 CHECKS = 0
 
-# 需求写死的审计列清单（9 + 平台通用 5 / 7 + 平台通用 4），多一列即视为 schema 偏离。
+# 需求写死的审计列清单（9 + 平台通用 5 / 7 + 平台通用 7），多一列即视为 schema 偏离。
 RUN_COLUMNS = {
     'id', 'run_id', 'agent_id', 'initiator_id', 'org_id', 'site_id', 'status',
     'started_at', 'finished_at', 'total_tokens',
     'created_at', 'created_by', 'updated_at', 'deleted_at',
 }
 STEP_COLUMNS = {
-    'id', 'run_id', 'seq', 'tool_name', 'input_summary', 'output_summary',
-    'latency_ms', 'result', 'created_at', 'updated_at', 'deleted_at',
+    'id', 'run_id', 'org_id', 'site_id', 'seq', 'tool_name', 'input_summary',
+    'output_summary', 'latency_ms', 'result', 'created_at', 'created_by',
+    'updated_at', 'deleted_at',
 }
 
 
@@ -3515,7 +3530,11 @@ def build_harness() -> Harness:
 def check_steps(run: Mapping[str, Any], steps: list[dict[str, Any]]) -> None:
     expect(bool(run['run_id']), 'agent_run.run_id persisted')
     expect(set(run) == RUN_COLUMNS, 'agent_run = requirement 9 columns + platform 5 columns')
-    expect(all(set(s) == STEP_COLUMNS for s in steps), 'agent_run_step = requirement 7 + platform 4')
+    expect(all(set(s) == STEP_COLUMNS for s in steps), 'agent_run_step = requirement 7 + platform 7')
+    expect(run['created_by'] == run['initiator_id'], 'agent_run.created_by = initiator_id')
+    expect(all(s['org_id'] == run['org_id'] for s in steps), 'step.org_id follows agent_run.org_id')
+    expect(all(s['site_id'] == run['site_id'] for s in steps), 'step.site_id follows agent_run.site_id')
+    expect(all(s['created_by'] == run['created_by'] for s in steps), 'step.created_by follows agent_run.created_by')
     expect(run['status'] in {'completed', 'terminated', 'failed'}, 'agent_run.status is valid')
     expect(len(steps) >= 1, 'agent_run_step has at least one row')
     expect([s['seq'] for s in steps] == list(range(1, len(steps) + 1)), 'seq starts at 1 and is contiguous')
@@ -5245,7 +5264,7 @@ def test_timeout_over_limit_terminates_before_tool(harness: Harness) -> None:
     assert harness.audit.get_run(result.run_id)["status"] == "terminated"
 
 ==============================================================================
-FILE: tests/test_migration.py  (81 lines)
+FILE: tests/test_migration.py  (87 lines)
 ==============================================================================
 """Alembic 迁移可升级/降级，三表字段与约束齐全。"""
 from __future__ import annotations
@@ -5302,9 +5321,12 @@ def test_migration_upgrade_and_downgrade() -> None:
         }
 
         step_columns = {column["name"] for column in inspector.get_columns("agent_run_step")}
+        # 需求 7 列 + 平台通用 7 列（含 org_id / site_id / created_by），多一列都算 schema 偏离。
         assert step_columns == {
             "id",
             "run_id",
+            "org_id",
+            "site_id",
             "seq",
             "tool_name",
             "input_summary",
@@ -5312,9 +5334,12 @@ def test_migration_upgrade_and_downgrade() -> None:
             "latency_ms",
             "result",
             "created_at",
+            "created_by",
             "updated_at",
             "deleted_at",
         }
+        step_indexes = {index["name"] for index in inspector.get_indexes("agent_run_step")}
+        assert {"ix_agent_run_step_scope", "ix_agent_run_step_run", "ix_agent_run_step_tool"} <= step_indexes
 
         with engine.connect() as connection:
             version = connection.execute(text("select version_num from alembic_version")).scalar_one()
@@ -5757,7 +5782,7 @@ def test_final_step_also_blocks_later_tools(harness: Harness) -> None:
     assert steps[-1].result == "denied"
 
 ==============================================================================
-FILE: tests/test_termination_reason.py  (173 lines)
+FILE: tests/test_termination_reason.py  (251 lines)
 ==============================================================================
 """AC2/AC4：终止原因以结构化字段落在 agent_run_step 上，并在 ORM 层提供只读派生视图。
 
@@ -5772,10 +5797,14 @@ status/started_at/finished_at/total_tokens 这 9 个语义列，不另开 termin
 """
 from __future__ import annotations
 
+import uuid
+
 from sqlalchemy import inspect
 
 from agent_runtime.clock import FakeClock
+from agent_runtime.fixtures import ORG_B, SITE_B1
 from agent_runtime.harness import Harness
+from agent_runtime.iam import principal
 from agent_runtime.models import AgentRun, AgentRunStep
 from agent_runtime.runtime import RunConfig
 from agent_runtime.termination import OUTPUT_KEYS, parse_record
@@ -5803,7 +5832,7 @@ REQUIREMENT_STEP_COLUMNS = {
     "latency_ms",
     "result",
 }
-PLATFORM_STEP_COLUMNS = {"id", "created_at", "updated_at", "deleted_at"}
+PLATFORM_STEP_COLUMNS = {"id", "org_id", "site_id", "created_at", "created_by", "updated_at", "deleted_at"}
 
 
 def _run_and_steps(harness: Harness, *, max_steps: int, timeout_seconds: float, advance: float):
@@ -5923,15 +5952,89 @@ def test_termination_reason_property_is_read_only(harness: Harness) -> None:
 
 
 def test_audit_tables_match_the_requirement_column_lists(harness: Harness) -> None:
-    """agent_run 9+5、agent_run_step 7+4：一个列都不多，派生属性不占列。"""
+    """agent_run 9+5、agent_run_step 7+7：一个列都不多，派生属性不占列。"""
     engine = harness.session_factory.kw["bind"]
     inspector = inspect(engine)
     run_columns = {column["name"] for column in inspector.get_columns("agent_run")}
-    step_columns = {column["name"] for column in inspector.get_columns("agent_run_step")}
+    step_column_map = {column["name"]: column for column in inspector.get_columns("agent_run_step")}
+    step_columns = set(step_column_map)
     assert run_columns == REQUIREMENT_RUN_COLUMNS | PLATFORM_RUN_COLUMNS
     assert step_columns == REQUIREMENT_STEP_COLUMNS | PLATFORM_STEP_COLUMNS
+    for name in ("org_id", "site_id", "created_by"):
+        assert step_column_map[name]["nullable"] is False
     assert "termination_reason" not in run_columns
     assert "termination_reason" not in step_columns
+
+
+def test_agent_run_step_scope_columns_follow_parent_run(harness: Harness) -> None:
+    """AC4：agent_run_step 的 org_id / site_id / created_by 与所属 agent_run 逐行一致。
+
+    写入时沿用所属 agent_run：org_id、site_id 原样带下；created_by 取 agent_run.initiator_id
+    （发起人），而 start_run 同时把 initiator_id 写入 agent_run.created_by，因此
+    step.created_by == run.initiator_id == run.created_by。覆盖 ok / denied / terminated 步，
+    并用组织、站点、发起人各不相同的两个主体验证不是写死值。"""
+    other = principal(
+        agent_id="agent-09",
+        initiator_id="user-09",
+        org_id=ORG_B,
+        site_id=SITE_B1,
+        roles=["agent_drafter"],
+    )
+    runs = (
+        (
+            DRAFTER,
+            (
+                tool("search_companies", {"query": "智造"}),
+                tool("send_message", {"to": "all", "text": "群发"}),
+                final("完成。"),
+            ),
+            RunConfig(max_steps=4, timeout_seconds=10),
+            "completed",
+        ),
+        (
+            other,
+            (tool("list_events", {}), final("完成。")),
+            RunConfig(max_steps=4, timeout_seconds=10),
+            "completed",
+        ),
+        (
+            DRAFTER,
+            (
+                tool("search_companies", {"query": "智造"}),
+                tool("list_events", {}),
+                tool("search_kb", {"q": "SOP"}),
+                final("不应到达。"),
+            ),
+            RunConfig(max_steps=2, timeout_seconds=10),
+            "terminated",
+        ),
+    )
+    seen_orgs: set[str] = set()
+    for who, script, config, expected_status in runs:
+        result = harness.run(principal=who, script=script, config=config, clock=FakeClock())
+        assert result.status == expected_status
+        run = harness.audit.get_run(result.run_id)
+        steps = harness.audit.list_steps(result.run_id)
+        assert run is not None and steps
+        seen_orgs.add(run["org_id"])
+        for step in steps:
+            assert set(step) == REQUIREMENT_STEP_COLUMNS | PLATFORM_STEP_COLUMNS
+            assert step["org_id"] == run["org_id"] == str(who.org_id)
+            assert step["site_id"] == run["site_id"] == str(who.site_id)
+            assert step["created_by"] == run["initiator_id"] == run["created_by"] == who.initiator_id
+            # 关联列落的是 UUID 类型而不是任意字符串。
+            assert uuid.UUID(step["org_id"]) == who.org_id
+            assert uuid.UUID(step["site_id"]) == who.site_id
+        with harness.session_factory() as session:
+            run_row = session.get(AgentRun, result.run_id)
+            assert run_row is not None
+            step_rows = session.query(AgentRunStep).filter(AgentRunStep.run_id == result.run_id).all()
+            assert len(step_rows) == len(steps)
+            for row in step_rows:
+                assert row.org_id == run_row.org_id == who.org_id
+                assert row.site_id == run_row.site_id == who.site_id
+                assert row.created_by == run_row.initiator_id == run_row.created_by == who.initiator_id
+    assert len(seen_orgs) == 2  # 两个不同组织都各归各的，不是写死值
 
 ==============================================================================
 FILE: tests/test_tools.py  (46 lines)
@@ -5984,7 +6087,7 @@ def test_summary_is_truncated_to_limit() -> None:
     assert text.endswith("(truncated)")
 
 ==============================================================================
-FILE: README.md  (146 lines)
+FILE: README.md  (147 lines)
 ==============================================================================
 # Agent 运行时 POC（只读工具、草稿入队与审计日志）
 
@@ -6012,7 +6115,7 @@ agent_runtime/            运行时实现
   termination.py          终止/拒绝原因的结构化记录（StepRecord、parse_record）
 alembic/                  三表迁移（0001）
 app/                      提案文件结构的转发层（实现仍在 agent_runtime）
-tests/                    87 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
+tests/                    88 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
 scripts/                  场景矩阵、离线自检、零外发静态门禁（no_egress_audit.py）与证据日志生成
 artifacts/                AC1..AC4 判据与实测摘要
 docs/checks/              原始运行日志（含命令与退出码）
@@ -6063,7 +6166,7 @@ python -m pip install SQLAlchemy
 python scripts/selftest.py
 ```
 
-脚本用 `sqlite+pysqlite:///:memory:` + `StaticPool` 建**内存 SQLite**，不连任何数据库服务、不联网；`build_harness()` 里先调 `Base.metadata.create_all(engine)` 建三张表，再跑 8 条定向路径 + 20 个脚本化场景，断言 360 项，末行 `OFFLINE SELF-TEST OK (360 checks)`、退出码 0。
+脚本用 `sqlite+pysqlite:///:memory:` + `StaticPool` 建**内存 SQLite**，不连任何数据库服务、不联网；`build_harness()` 里先调 `Base.metadata.create_all(engine)` 建三张表，再跑 8 条定向路径 + 20 个脚本化场景，断言 372 项，末行 `OFFLINE SELF-TEST OK (372 checks)`、退出码 0。
 
 2. 全量测试（需要 PostgreSQL 16）：
 
@@ -6080,9 +6183,10 @@ docker compose run --rm app
 python scripts/no_egress_audit.py
 ```
 
-输出 `NO-EGRESS AUDIT OK (scanned N modules, 0 violations)`、退出码 0（N=48，含 `tests/`）。把脚本参数指向别处即可对任意代码树做同样审计，用于反向取证。
+输出 `NO-EGRESS AUDIT OK (scanned N modules, 0 violations)`、退出码 0（N=49，含 `tests/`）。把脚本参数指向别处即可对任意代码树做同样审计，用于反向取证。
 
-实测：宿主 Python 3.11 + PostgreSQL 16 `pytest -q` → **87 passed**（装了 requests/httpx 时 87 全过；两者都缺时同一条可选挂载用例 skip）。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
+实测：宿主 Python 3.11 + PostgreSQL 16 `pytest -q` → **88 passed**（装了 requests/httpx 时 88 全过；两者都缺时同一条可选挂载用例 skip）。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
+注：`docs/checks/docker-compose.log` 与 `docs/checks/egress-optional.log` 是历史留档（Docker 路径与可选挂载探针在无 Docker/未装可选库的环境不重跑）；其余日志由本轮宿主 Python 3.11 + PostgreSQL 16 实跑重新生成。
 
 ## 命名对照（与投标文件一致）
 
@@ -6098,11 +6202,11 @@ python scripts/no_egress_audit.py
 
 `agent_run`（14 列 = 需求 9 列 + 平台通用 5 列）：id、run_id、agent_id、initiator_id、org_id、site_id、status、started_at、finished_at、total_tokens、created_at、created_by、updated_at、deleted_at。
 
-`agent_run_step`（11 列 = 需求 7 列 + 平台通用 4 列）：id、run_id、seq、tool_name、input_summary、output_summary、latency_ms、result（ok/error/denied/terminated）、created_at、updated_at、deleted_at。`(run_id, seq)` 唯一，摘要单条上限 600 字符，超出截断并标注 `(truncated)`。
+`agent_run_step`（14 列 = 需求 7 列 + 平台通用 7 列）：id、run_id、org_id、site_id、seq、tool_name、input_summary、output_summary、latency_ms、result（ok/error/denied/terminated）、created_at、created_by、updated_at、deleted_at。其中 `org_id`、`site_id`、`created_by` 在写入步骤时沿用所属 `agent_run`：`org_id`、`site_id` 原样带下，`created_by` 取 `agent_run.initiator_id`（发起人）；`start_run` 同时把同一个 `initiator_id` 写入 `agent_run.created_by`，因此步骤行的 `created_by` 恒等于所属 run 的 `initiator_id` 与 `created_by`。三列均非空，迁移 `0001` 的 `created_by` 带 `server_default='system'`；建索引 `ix_agent_run_step_scope (org_id, site_id)`。`(run_id, seq)` 唯一，摘要单条上限 600 字符，超出截断并标注 `(truncated)`。
 
 终止原因不占 `agent_run` 的列：`seq = 工具步数 + 1` 的 `runtime.terminate` 步 `result=terminated`，`output_summary` 是固定结构的 JSON（`status`/`error_code`/`reason`/`detail` 四键，`error_code ∈ {max_steps_exceeded, wall_clock_timeout, egress_blocked}`，被拒绝的工具同理为 `status=denied` + `error_code=unregistered_tool|unauthorized_tool`）。`AgentRun.termination_reason` 是只读派生属性：从本 run 的步骤行反查同一个值，与内存里的 `RunResult.termination_reason` 恒等；它不是列，不参与建表与迁移，`agent_run` 仍严格 14 列。
 
-`review_queue`：id、org_id、site_id、run_id、initiator_id、company_id、draft_type、content、status、source、review_note、created_at/created_by/updated_at/deleted_at。
+`review_queue`（15 列 = 需求 8 列 + 平台通用 7 列）：id、org_id、site_id、run_id、initiator_id、company_id、draft_type、content、status、source、review_note、created_at/created_by/updated_at/deleted_at。
 
 ## 接入私有模型网关
 
@@ -6188,13 +6292,14 @@ format = %(levelname)-5.5s [%(name)s] %(message)s
 datefmt = %H:%M:%S
 
 ==============================================================================
-FILE: alembic/versions/0001_agent_runtime.py  (86 lines)
+FILE: alembic/versions/0001_agent_runtime.py  (91 lines)
 ==============================================================================
 """agent_run / agent_run_step / review_queue
 
 两张审计表严格按需求列清单建列：agent_run 为需求 9 列 + 平台通用 5 列，
-agent_run_step 为需求 7 列 + 平台通用 4 列；终止原因不进 agent_run，
-而是落在 agent_run_step 的 result / input_summary / output_summary 上。
+agent_run_step 为需求 7 列 + 平台通用 7 列（id / org_id / site_id / created_at / created_by / updated_at / deleted_at）；
+agent_run_step 的 org_id、site_id 沿用所属 agent_run，created_by 取 agent_run.initiator_id（发起人）。
+终止原因不进 agent_run，而是落在 agent_run_step 的 result / input_summary / output_summary 上。
 
 Revision ID: 0001
 Revises:
@@ -6236,6 +6341,8 @@ def upgrade() -> None:
         "agent_run_step",
         sa.Column("id", sa.Uuid(), primary_key=True),
         sa.Column("run_id", sa.Uuid(), sa.ForeignKey("agent_run.run_id", ondelete="CASCADE"), nullable=False),
+        sa.Column("org_id", sa.Uuid(), nullable=False),
+        sa.Column("site_id", sa.Uuid(), nullable=False),
         sa.Column("seq", sa.Integer(), nullable=False),
         sa.Column("tool_name", sa.String(length=64), nullable=False),
         sa.Column("input_summary", sa.Text(), nullable=False),
@@ -6243,10 +6350,12 @@ def upgrade() -> None:
         sa.Column("latency_ms", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("result", sa.String(length=16), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
+        sa.Column("created_by", sa.String(length=64), nullable=False, server_default="system"),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
         sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True),
         sa.UniqueConstraint("run_id", "seq", name="uq_agent_run_step_run_seq"),
     )
+    op.create_index("ix_agent_run_step_scope", "agent_run_step", ["org_id", "site_id"])
     op.create_index("ix_agent_run_step_run", "agent_run_step", ["run_id"])
     op.create_index("ix_agent_run_step_tool", "agent_run_step", ["tool_name"])
 
@@ -6383,3 +6492,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 CMD ["python", "-m", "pytest", "-q"]
+
+==============================================================================
+TOTAL FILES: 56   TOTAL LINES: 6266
+==============================================================================

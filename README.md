@@ -24,7 +24,7 @@ agent_runtime/            运行时实现
   termination.py          终止/拒绝原因的结构化记录（StepRecord、parse_record）
 alembic/                  三表迁移（0001）
 app/                      提案文件结构的转发层（实现仍在 agent_runtime）
-tests/                    87 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
+tests/                    88 个用例（2 个可选挂载用例在缺库时 skip）；tests/scenarios/catalog.py 为 20 个虚构场景
 scripts/                  场景矩阵、离线自检、零外发静态门禁（no_egress_audit.py）与证据日志生成
 artifacts/                AC1..AC4 判据与实测摘要
 docs/checks/              原始运行日志（含命令与退出码）
@@ -75,7 +75,7 @@ python -m pip install SQLAlchemy
 python scripts/selftest.py
 ```
 
-脚本用 `sqlite+pysqlite:///:memory:` + `StaticPool` 建**内存 SQLite**，不连任何数据库服务、不联网；`build_harness()` 里先调 `Base.metadata.create_all(engine)` 建三张表，再跑 8 条定向路径 + 20 个脚本化场景，断言 360 项，末行 `OFFLINE SELF-TEST OK (360 checks)`、退出码 0。
+脚本用 `sqlite+pysqlite:///:memory:` + `StaticPool` 建**内存 SQLite**，不连任何数据库服务、不联网；`build_harness()` 里先调 `Base.metadata.create_all(engine)` 建三张表，再跑 8 条定向路径 + 20 个脚本化场景，断言 372 项，末行 `OFFLINE SELF-TEST OK (372 checks)`、退出码 0。
 
 2. 全量测试（需要 PostgreSQL 16）：
 
@@ -92,9 +92,10 @@ docker compose run --rm app
 python scripts/no_egress_audit.py
 ```
 
-输出 `NO-EGRESS AUDIT OK (scanned N modules, 0 violations)`、退出码 0（N=48，含 `tests/`）。把脚本参数指向别处即可对任意代码树做同样审计，用于反向取证。
+输出 `NO-EGRESS AUDIT OK (scanned N modules, 0 violations)`、退出码 0（N=49，含 `tests/`）。把脚本参数指向别处即可对任意代码树做同样审计，用于反向取证。
 
-实测：宿主 Python 3.11 + PostgreSQL 16 `pytest -q` → **87 passed**（装了 requests/httpx 时 87 全过；两者都缺时同一条可选挂载用例 skip）。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
+实测：宿主 Python 3.11 + PostgreSQL 16 `pytest -q` → **88 passed**（装了 requests/httpx 时 88 全过；两者都缺时同一条可选挂载用例 skip）。`scripts.evidence` 重新生成 `docs/checks/*.log`，每条记录含完整命令、原始输出与退出码。
+注：`docs/checks/docker-compose.log` 与 `docs/checks/egress-optional.log` 是历史留档（Docker 路径与可选挂载探针在无 Docker/未装可选库的环境不重跑）；其余日志由本轮宿主 Python 3.11 + PostgreSQL 16 实跑重新生成。
 
 ## 命名对照（与投标文件一致）
 
@@ -110,11 +111,11 @@ python scripts/no_egress_audit.py
 
 `agent_run`（14 列 = 需求 9 列 + 平台通用 5 列）：id、run_id、agent_id、initiator_id、org_id、site_id、status、started_at、finished_at、total_tokens、created_at、created_by、updated_at、deleted_at。
 
-`agent_run_step`（11 列 = 需求 7 列 + 平台通用 4 列）：id、run_id、seq、tool_name、input_summary、output_summary、latency_ms、result（ok/error/denied/terminated）、created_at、updated_at、deleted_at。`(run_id, seq)` 唯一，摘要单条上限 600 字符，超出截断并标注 `(truncated)`。
+`agent_run_step`（14 列 = 需求 7 列 + 平台通用 7 列）：id、run_id、org_id、site_id、seq、tool_name、input_summary、output_summary、latency_ms、result（ok/error/denied/terminated）、created_at、created_by、updated_at、deleted_at。其中 `org_id`、`site_id`、`created_by` 在写入步骤时沿用所属 `agent_run`：`org_id`、`site_id` 原样带下，`created_by` 取 `agent_run.initiator_id`（发起人）；`start_run` 同时把同一个 `initiator_id` 写入 `agent_run.created_by`，因此步骤行的 `created_by` 恒等于所属 run 的 `initiator_id` 与 `created_by`。三列均非空，迁移 `0001` 的 `created_by` 带 `server_default='system'`；建索引 `ix_agent_run_step_scope (org_id, site_id)`。`(run_id, seq)` 唯一，摘要单条上限 600 字符，超出截断并标注 `(truncated)`。
 
 终止原因不占 `agent_run` 的列：`seq = 工具步数 + 1` 的 `runtime.terminate` 步 `result=terminated`，`output_summary` 是固定结构的 JSON（`status`/`error_code`/`reason`/`detail` 四键，`error_code ∈ {max_steps_exceeded, wall_clock_timeout, egress_blocked}`，被拒绝的工具同理为 `status=denied` + `error_code=unregistered_tool|unauthorized_tool`）。`AgentRun.termination_reason` 是只读派生属性：从本 run 的步骤行反查同一个值，与内存里的 `RunResult.termination_reason` 恒等；它不是列，不参与建表与迁移，`agent_run` 仍严格 14 列。
 
-`review_queue`：id、org_id、site_id、run_id、initiator_id、company_id、draft_type、content、status、source、review_note、created_at/created_by/updated_at/deleted_at。
+`review_queue`（15 列 = 需求 8 列 + 平台通用 7 列）：id、org_id、site_id、run_id、initiator_id、company_id、draft_type、content、status、source、review_note、created_at/created_by/updated_at/deleted_at。
 
 ## 接入私有模型网关
 

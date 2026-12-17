@@ -3,7 +3,9 @@
 三张表：agent_run / agent_run_step（审计）与 review_queue（复核队列）。
 两张审计表严格按需求列清单建列，不新增语义列：
 agent_run = 需求 9 列 + 平台通用 5 列（id / created_at / created_by / updated_at / deleted_at）；
-agent_run_step = 需求 7 列 + 平台通用 4 列（id / created_at / updated_at / deleted_at）。
+agent_run_step = 需求 7 列 + 平台通用 7 列（id / org_id / site_id / created_at / created_by / updated_at / deleted_at）。
+agent_run_step 的 org_id、site_id、created_by 写入时沿用所属 agent_run：org_id、site_id 原样带下，
+created_by 取 agent_run.initiator_id（发起人；start_run 同时把 initiator_id 写入 agent_run.created_by）。
 终止原因写在 agent_run_step 的 result 与 input/output_summary 里，agent_run 不设该列。
 AgentRun.termination_reason 是只读派生属性（不是列）：它按 AC2 从本 run 的
 runtime.terminate 步解析 error_code 返回，不新增列、不参与 create_table、不影响迁移列数。
@@ -109,6 +111,8 @@ class AgentRunStep(Base):
     run_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("agent_run.run_id", ondelete="CASCADE"), nullable=False
     )
+    org_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
     tool_name: Mapped[str] = mapped_column(String(64), nullable=False)
     input_summary: Mapped[str] = mapped_column(Text, nullable=False)
@@ -116,6 +120,7 @@ class AgentRunStep(Base):
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     result: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
@@ -123,6 +128,7 @@ class AgentRunStep(Base):
 
     __table_args__ = (
         UniqueConstraint("run_id", "seq", name="uq_agent_run_step_run_seq"),
+        Index("ix_agent_run_step_scope", "org_id", "site_id"),
         Index("ix_agent_run_step_run", "run_id"),
         Index("ix_agent_run_step_tool", "tool_name"),
     )
